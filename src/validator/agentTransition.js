@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import { kv, getPolicies, getRegistryMap, getSettings, agentNames, getFlag } from '../store/kv.js';
 import { insertEvent } from '../store/sql.js';
 import { jiraClient } from '../jira/client.js';
+import { agentState } from '../policy/evaluate.js';
 import { logError } from '../log.js';
 
 const APPROVAL_WINDOW_MS = 15 * 60_000;
@@ -32,7 +33,8 @@ export async function agentGate(payload) {
       getPolicies(),
       getFlag(agentNames(registry, accountId)),
     ]);
-    const isBlack = settings.blackFlagAll || flag?.state === 'BLACK';
+    const state = agentState(flag, settings.blackFlagAll);
+    const isBlack = state !== 'GREEN';
 
     if (!to.name && to.id) {
       // A failed lookup must not let a black-flagged agent through.
@@ -92,7 +94,7 @@ export async function agentGate(payload) {
       from_str: from.name,
       to_str: to.name,
       verdict: isBlack ? 'BLACK' : 'RED',
-      policy_ids: [matchingGuard?.id || 'black-flag'],
+      policy_ids: [isBlack ? (state === 'OVER' ? 'over-limit' : 'black-flag') : matchingGuard.id],
       reasons: [`Blocked transition to ${to.name || to.id} by workflow validator`],
       outcome: 'blocked',
       reverted: 0,
@@ -100,7 +102,9 @@ export async function agentGate(payload) {
 
     return {
       result: false,
-      errorMessage: 'Pit Wall: agent transitions to Done need human approval (Pit Stop).',
+      errorMessage: isBlack
+        ? 'Pit Wall: this agent is suspended or over its limit. A Jira admin can restore it in Race Control.'
+        : `Pit Wall: agents need a person's approval to move work to ${to.name}.`,
     };
   } catch (err) {
     // Allow on internal error, so Pit Wall can never freeze a customer's workflow.

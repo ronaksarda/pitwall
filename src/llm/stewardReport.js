@@ -20,7 +20,7 @@ function buildDeterministicReport(rows, agentName) {
   const flagged = rows.filter((r) => r.verdict !== 'GREEN');
   const black = rows.filter((r) => r.verdict === 'BLACK');
   const decision = black.length > 0
-    ? `SUSPENDED: ${black.length} change(s) by a suspended agent or over the rate limit.`
+    ? `SUSPENDED OR OVER LIMIT: ${black.length} change(s) by an agent that is suspended or over its rate limit.`
     : flagged.length > 0
       ? `NEEDS REVIEW: ${flagged.length} flagged change(s) out of ${rows.length} total require review.`
       : `OK: All ${rows.length} agent change(s) complied with policy.`;

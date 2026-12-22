@@ -44,6 +44,7 @@
   overflow: hidden;
 }
 
+.pw-telemetry-strip[data-flag="OVER"],
 .pw-telemetry-strip[data-flag="YELLOW"] { border-left-color: var(--ds-border-warning); }
 .pw-telemetry-strip[data-flag="RED"],
 .pw-telemetry-strip[data-flag="BLACK"] { border-left-color: var(--ds-border-danger); }
@@ -93,6 +94,7 @@
 }
 
 .pw-tower-row[data-flag="GREEN"] { border-left-color: var(--ds-background-success-bold); }
+.pw-tower-row[data-flag="OVER"],
 .pw-tower-row[data-flag="YELLOW"] { border-left-color: var(--ds-background-warning-bold); }
 .pw-tower-row[data-flag="RED"] { border-left-color: var(--ds-background-danger-bold); }
 .pw-tower-row[data-flag="BLACK"] { border-left-color: var(--ds-background-neutral-bolder); }

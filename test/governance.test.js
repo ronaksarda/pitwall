@@ -505,7 +505,7 @@ describe('suspending', () => {
     await drain();
     assert.deepEqual(state.issues['PW-1'].labels, ['a']);
     const [row] = (await app.resolver('getTower')).rows;
-    assert.deepEqual([row.flag, row.flagAuto], ['BLACK', false]);
+    assert.equal(row.flag, 'BLACK');
   });
 
   it('a rate limit never undoes, whatever its action, and other auto-undo rules still work after it', async () => {
@@ -515,7 +515,7 @@ describe('suspending', () => {
     ]);
     await chain('summary', ['Old', '1', '2', '3', '4']);
     assert.equal(state.queue.length, 0);
-    assert.equal((await app.resolver('getTower')).rows[0].flagAuto, true);
+    assert.equal((await app.resolver('getTower')).rows[0].flag, 'OVER');
     await chain('priority', ['3', '1']);
     assert.deepEqual(state.queue.map((q) => q.eventId), [rows().at(-1).id]);
     assert.equal((await update('summary', 'x')).status !== 'DENIED', true); // another agent is not affected
@@ -781,7 +781,7 @@ describe('demo', () => {
     await assert.rejects(run('all'), /already/);
     await drain();
     assert.equal((await demo()).state, 'done');
-    assert.match((await demo()).message, /suspended/);
+    assert.match((await demo()).message, /over its limit/);
     assert.equal(rows().filter((r) => r.agent_name === 'release-bot').length, 14);
     assert.ok(rows().every((r) => r.attribution_source === 'demo'));
     assert.match(state.issues['DEMO-2'].summary, /auto-triaged/);
@@ -956,7 +956,7 @@ describe('rule replay', () => {
     const before = rows();
     const guard = { type: 'field_guard', fields: ['duedate'], severity: 'YELLOW' };
     const { samples, ...counts } = await replay({ ...guard, action: 'HOLD' });
-    assert.deepEqual(counts, { checked: 3, flagged: 2, undoable: 2, suspended: 0, held: 1, denied: 0 });
+    assert.deepEqual(counts, { checked: 3, flagged: 2, undoable: 2, overLimit: 0, held: 1, denied: 0 });
     state.visible = ['PW-1'];
     const undo = await replay({ ...guard, action: 'REVERT' });
     assert.deepEqual([undo.flagged, undo.undoable], [2, 2]); // undone edits count as flagged too
@@ -971,7 +971,7 @@ describe('rule replay', () => {
     for (let i = 0; i < 4; i += 1) await agentEdit();
     const rate = { type: 'rate_limit', limit: 1, windowMinutes: 1, action: 'REVERT' };
     const res = await replay(rate);
-    assert.deepEqual([res.flagged, res.suspended, res.undoable], [3, 1, 0]);
+    assert.deepEqual([res.flagged, res.overLimit, res.undoable], [3, 1, 0]);
     // One edit every ten minutes, and one more a day later: suspended agents stay suspended until an admin acts
     const ids = rows().map((r) => r.id);
     ids.forEach((id, i) => state.db.exec(`UPDATE agent_events SET ts = ts - ${(i === 3 ? 0 : 86400_000 + (3 - i) * 600_000)} WHERE id = '${id}'`));
@@ -1045,5 +1045,32 @@ describe('one changelog with several items for one field', () => {
     state.kv.clear(); // a lost guard still leaves the log's own record
     assert.equal((await revert(id)).status, 'ALREADY_REVERTED');
     assert.equal(state.writes.length, 1);
+  });
+});
+
+describe('Over limit', () => {
+  const tooMany = async () => {
+    await savePolicies([{ id: 'rate', type: 'rate_limit', enabled: true, limit: 1, windowMinutes: 1, action: 'HOLD' }]);
+    await chain('summary', ['Old', '1', '2', '3']);
+  };
+  const enforce = () => app.resolver('blackFlag', { agentName: 'AutoBot' }, 'boss');
+
+  it('becomes an admin suspension only when an admin enforces it', async () => {
+    await tooMany();
+    assert.equal((await app.resolver('getAgent', { agentKey: 'AutoBot' })).state, 'OVER');
+    state.isAdmin = false;
+    await assert.rejects(enforce(), /Administrator/);
+    state.isAdmin = true;
+    await chain('labels', ['a', 'b']);
+    assert.equal(state.queue.length, 0);
+    assert.match(rows().at(-1).policy_ids, /over-limit/);
+    await enforce();
+    assert.equal((await app.resolver('getAgent', { agentKey: 'AutoBot' })).state, 'BLACK');
+    await chain('labels', ['b', 'c']);
+    await drain();
+    assert.deepEqual(state.issues['PW-1'].labels, ['b']);
+    // a breach noticed late may not turn it back into Over limit
+    await blackFlag({ agentName: 'AutoBot', reason: 'late' }, { accountId: 'pitwall-auto' }, { skipPermCheck: true });
+    assert.equal((await app.resolver('getAgent', { agentKey: 'AutoBot' })).state, 'BLACK');
   });
 });

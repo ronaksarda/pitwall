@@ -103,9 +103,12 @@ async function readWritten(issueKey, field, newValue) {
   }
 }
 
+// Rule ids that evaluate gives an agent that was already stopped
+const STOPPED = ['black-flag', 'black-flag-all', 'over-limit'];
+
 // A rate_limit rule reached BLACK, as opposed to a flag that was already set.
 export function isRateLimitBlack({ verdict, policyIds }) {
-  return verdict === 'BLACK' && !policyIds.some((id) => id === 'black-flag' || id === 'black-flag-all');
+  return verdict === 'BLACK' && !policyIds.some((id) => STOPPED.includes(id));
 }
 
 // Shared by preflight and governedUpdate. Agents may use their registry key or display name.
@@ -262,7 +265,7 @@ export async function governedUpdate(
     reverted: 0,
   });
 
-  // A self-declared name proves nothing, so it may not get another agent suspended
+  // A self-declared name proves nothing, so it may not put another agent over its limit
   if (bound && isRateLimitBlack(evalRes)) {
     await blackFlag({ agentName: agentKey, reason: evalRes.reasons.join('; ') }, { accountId: AUTO }, { skipPermCheck: true });
   }
@@ -290,7 +293,7 @@ export async function decideApproval({ approvalId, decision, reason }, ctx) {
     const { agentName, field, newValue, fromKnown, fromVal } = approval.proposal;
     const [settings, flag] = await Promise.all([getSettings(), getFlag(agentNames(await getRegistryMap(), agentName))]);
     if (settings.blackFlagAll || flag?.state === 'BLACK') {
-      throw new Error(`Nothing was written: ${agentName} is suspended. Restore it first, or deny this request.`);
+      throw new Error(`Nothing was written: ${agentName} is suspended or over its limit. Restore it first, or deny this request.`);
     }
     if (!fromKnown) {
       throw new Error(`Nothing was written: ${field} on ${issueKey} could not be read when this was requested. Deny it and have the agent ask again.`);
@@ -332,7 +335,11 @@ export async function blackFlag({ agentName, reason }, ctx, { skipPermCheck = fa
     reason: String(reason || 'Suspended by Race Control'),
     by: ctx?.accountId || 'admin',
   };
-  const agentKey = resolveAgentKey(await getRegistryMap(), agentName);
+  const registry = await getRegistryMap();
+  const agentKey = resolveAgentKey(registry, agentName);
+  // A breach may not replace what is already set, least of all an admin's own suspension
+  const current = flag.by === AUTO && (await getFlag(agentNames(registry, agentName)));
+  if (current?.state === 'BLACK') return current;
   await kv.set(`flag:${agentKey}`, flag);
   await publishFeedEvent({ type: 'black_flag', agentName: agentKey });
   return flag;

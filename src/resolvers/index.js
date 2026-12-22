@@ -26,7 +26,7 @@ import { generateStewardReport } from '../llm/stewardReport.js';
 import { replayRule } from '../policy/replay.js';
 import { runDemoScene, demoProjects, demoStatus } from '../demo/seed.js';
 import { previewRewind, confirmRewind } from '../revert/rewind.js';
-import { AUTO } from '../policy/evaluate.js';
+import { agentState } from '../policy/evaluate.js';
 import { FACT_FIELDS, describeIssues } from '../jira/facts.js';
 import { logError } from '../log.js';
 import { latestReceipt } from '../revert/receipts.js';
@@ -78,15 +78,14 @@ resolver.define('getTower', async ({ payload }) => {
     const reg = registry[resolveAgentKey(registry, key)] || registry[s.actor_id] || {};
     const flag = pickFlag(flags, [...agentNames(registry, key), s.actor_id]) || { state: 'GREEN' };
     const latest = visible.find((e) => (e.agent_name || e.actor_id) === key);
-    const suspended = settings.blackFlagAll || flag.state === 'BLACK';
+    const state = agentState(flag, settings.blackFlagAll);
     return {
       agentKey: key,
       displayName: reg.displayName || key,
       teamColor: reg.teamColor || '#0052CC',
       simulated: Boolean(s.simulated),
-      flag: suspended ? 'BLACK' : Number(s.open_items) > 0 ? 'YELLOW' : 'GREEN',
+      flag: state !== 'GREEN' ? state : Number(s.open_items) > 0 ? 'YELLOW' : 'GREEN',
       flagReason: flag.reason || null,
-      flagAuto: flag.state === 'BLACK' && flag.by === AUTO,
       changes: Number(s.total_changes || 0),
       violations: Number(s.violations || 0),
       lastTs: Number(s.last_ts || 0),
@@ -208,7 +207,7 @@ resolver.define('getAgent', async ({ payload }) => {
     getFlag(names),
     latestReceipt(names[0]),
   ]);
-  return { agentKey, flag: flag || { state: 'GREEN' }, registry: registry[names[0]] || null, events, receipt };
+  return { agentKey, flag: flag || { state: 'GREEN' }, state: agentState(flag), registry: registry[names[0]] || null, events, receipt };
 });
 
 resolver.define('stewardReport', async ({ payload }) => {

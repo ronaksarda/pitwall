@@ -9,6 +9,7 @@ const FLAG_MAP = {
   GREEN: { appearance: 'success', label: 'OK', Icon: CheckCircleIcon },
   YELLOW: { appearance: 'moved', label: 'Needs review', Icon: WarningIcon },
   RED: { appearance: 'removed', label: 'Needs review', Icon: ErrorIcon },
+  OVER: { appearance: 'moved', label: 'Over limit', Icon: WarningIcon, isBold: true },
   BLACK: { appearance: 'default', label: 'Suspended', Icon: ErrorIcon, isBold: true },
 };
 
@@ -35,6 +36,11 @@ export function OutcomeLozenge({ ev }) {
   return label ? <Lozenge appearance={ev.outcome === 'revert_failed' ? 'removed' : 'default'}>{label}</Lozenge> : null;
 }
 
+// A BLACK verdict comes from an admin's black flag or from the rate limit; the rule ids say which
+export function flagOf(ev) {
+  return ev.verdict === 'BLACK' && !String(ev.policy_ids).includes('black-flag') ? 'OVER' : ev.verdict;
+}
+
 // Where one logged change stands now. A flag that a person has dealt with no longer needs review.
 export function ChangeStatus({ ev }) {
   if (ev.reverted || ['held', 'denied', 'blocked'].includes(ev.outcome)) return <OutcomeLozenge ev={ev} />;
@@ -42,7 +48,7 @@ export function ChangeStatus({ ev }) {
   return (
     <>
       <OutcomeLozenge ev={ev} />
-      <FlagBadge flag={ev.verdict} />
+      <FlagBadge flag={flagOf(ev)} />
     </>
   );
 }

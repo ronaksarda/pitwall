@@ -97,7 +97,7 @@ const AdminPage = () => {
       const examples = r.samples.map((x) => `${x.issueKey} ${x.field} by ${x.agent} (${x.effect})`).join('; ');
       setMsg({
         type: 'success',
-        text: `Replay of "${rule.name || rule.id || 'new rule'}" over the latest ${r.checked} logged agent changes (7 days, 500 at most). Direct edits: it would have flagged ${r.flagged}. ${rule.type === 'rate_limit' ? `It would have suspended ${r.suspended} agent(s); a rate limit never undoes edits.` : `With auto-undo on, up to ${r.undoable} of those would also have been undone; an edit that was changed again is left alone.`} Pit Lane: ${r.held} held, ${r.denied} denied. ${examples ? `Examples: ${examples}. ` : ''}Nothing was changed.`,
+        text: `Replay of "${rule.name || rule.id || 'new rule'}" over the latest ${r.checked} logged agent changes (7 days, 500 at most). Direct edits: it would have flagged ${r.flagged}. ${rule.type === 'rate_limit' ? `It would have put ${r.overLimit} agent(s) over the limit; a rate limit never undoes edits.` : `With auto-undo on, up to ${r.undoable} of those would also have been undone; an edit that was changed again is left alone.`} Pit Lane: ${r.held} held, ${r.denied} denied. ${examples ? `Examples: ${examples}. ` : ''}Nothing was changed.`,
       });
     } catch (err) {
       setMsg({ type: 'error', text: err?.message || 'Replay failed.' });
@@ -178,7 +178,7 @@ const AdminPage = () => {
         content: p.type === 'bulk_delete_guard'
           ? 'Cannot be undone'
           : p.type === 'rate_limit'
-          ? 'Suspends the agent, undoes nothing'
+          ? 'Marks the agent Over limit, undoes nothing'
           : <Toggle label={`Undo direct edits that break ${p.name || p.id}`} isChecked={p.action === 'REVERT'} onChange={() => toggleUndo(p)} />,
       },
       { key: 'enabled', content: <Toggle isChecked={Boolean(p.enabled)} onChange={() => togglePolicy(p)} /> },
@@ -237,7 +237,7 @@ const AdminPage = () => {
 
       <Stack space="space.150">
         <Heading as="h2">Policies</Heading>
-        <Text>Pit Lane holds or denies a request that breaks a rule. For direct edits, choose per rule: flag them, or undo each edit that breaks the rule. A rate limit suspends an agent at twice the limit and undoes nothing.</Text>
+        <Text>Pit Lane holds or denies a request that breaks a rule. For direct edits, choose per rule: flag them, or undo each edit that breaks the rule. At twice a rate limit, an agent is marked Over limit: its Pit Lane requests are denied, and its direct edits are only flagged until an admin enforces it.</Text>
         <Inline space="space.100" alignBlock="end">
           <Textfield name="ruleId" placeholder="Rule ID (e.g. prod-lock)" value={ruleId} onChange={(e) => setRuleId(e.target.value)} />
           <Textfield name="ruleName" placeholder="Rule name" value={ruleName} onChange={(e) => setRuleName(e.target.value)} />

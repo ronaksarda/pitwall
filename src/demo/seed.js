@@ -167,8 +167,8 @@ async function seedDemo(run) {
     return [
       `${keys.length} demo issues created.`,
       flagged
-        ? `${BULK_EDITOR} went over the rate limit and is suspended. Nothing was undone yet: press Rewind to preview that.`
-        : `${BULK_EDITOR} was not suspended: your rate limit rule is off or changed.`,
+        ? `${BULK_EDITOR} went over the rate limit and is marked over its limit. Nothing was undone yet: press Rewind to preview that.`
+        : `${BULK_EDITOR} was not marked over its limit: your rate limit rule is off or changed.`,
       hold.approvalId ? 'One hold is ready to approve.' : `No hold was created: ${hold.message}.`,
       violation ? `One change by ${RULE_BREAKER} is ready to revert.` : `The ${RULE_BREAKER} change breaks none of your rules.`,
     ].join(' ');

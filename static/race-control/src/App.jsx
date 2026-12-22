@@ -13,6 +13,7 @@ import { TelemetryFeed } from './components/TelemetryFeed';
 import { ReviewQueue } from './components/ReviewQueue';
 import { AgentPanel } from './components/AgentPanel';
 import { RewindDialog } from './components/RewindDialog';
+import { SuspendDialog } from './components/SuspendDialog';
 import { SeedDialog } from './components/SeedDialog';
 import { formatTime } from './time';
 
@@ -55,6 +56,7 @@ export default function App() {
   const [dismissedDemo, setDismissedDemo] = useState(null);
   const [seedOpen, setSeedOpen] = useState(false);
   const [rewindAgent, setRewindAgent] = useState(null);
+  const [suspendAgent, setSuspendAgent] = useState(null);
   const [live, setLive] = useState(false);
   const [isAdmin, setIsAdmin] = useState(false);
   const [loading, setLoading] = useState(true);
@@ -165,6 +167,7 @@ export default function App() {
   };
 
   const handleBlackFlag = async (agentKey) => {
+    setSuspendAgent(null);
     try {
       await invoke('blackFlag', { agentName: agentKey, reason: 'Suspended from Race Control' });
       setRewindAgent(agentKey);
@@ -265,7 +268,7 @@ export default function App() {
 
   const hasBlack = blackFlagAll || tower.some((r) => r.flag === 'BLACK');
   const hasYellow = queue.held.length > 0 || tower.some((r) => r.flag === 'YELLOW' || r.flag === 'RED');
-  const sessionFlag = hasBlack ? 'BLACK' : hasYellow ? 'YELLOW' : 'GREEN';
+  const sessionFlag = hasBlack ? 'BLACK' : tower.some((r) => r.flag === 'OVER') ? 'OVER' : hasYellow ? 'YELLOW' : 'GREEN';
   const demoRunning = ['queued', 'running'].includes(demo?.state);
   const latestTs = feed[0]?.ts ? Number(feed[0].ts) : null;
   const showReceipt = receipt && receipt.id !== dismissedReceipt && Date.now() - receipt.at < 3600_000;
@@ -287,7 +290,8 @@ export default function App() {
           blackFlagAll={blackFlagAll}
           busyDemo={busyDemo}
           demoRunning={demoRunning}
-          suspended={tower.filter((r) => r.flag === 'BLACK')}
+          stopped={tower.filter((r) => ['BLACK', 'OVER'].includes(r.flag))}
+          onEnforce={setSuspendAgent}
           onRewind={setRewindAgent}
           onToggleBlackFlagAll={handleToggleBlackFlagAll}
           onExportCsv={handleExportCsv}
@@ -403,7 +407,7 @@ export default function App() {
                   totals={tower.find((r) => r.agentKey === selectedAgent)}
                   data={agentData}
                   isAdmin={isAdmin}
-                  onBlackFlag={handleBlackFlag}
+                  onBlackFlag={setSuspendAgent}
                   onRestore={handleRestore}
                   onRevert={handleRevert}
                   onGenerateReport={(key) => invoke('stewardReport', { agentKey: key })}
@@ -424,6 +428,14 @@ export default function App() {
       )}
 
       {rewindAgent && <RewindDialog agentKey={rewindAgent} onStarted={handleRewindStarted} onClose={() => setRewindAgent(null)} />}
+      {suspendAgent && (
+        <SuspendDialog
+          agentKey={suspendAgent}
+          isOverLimit={tower.find((r) => r.agentKey === suspendAgent)?.flag === 'OVER'}
+          onConfirm={() => handleBlackFlag(suspendAgent)}
+          onClose={() => setSuspendAgent(null)}
+        />
+      )}
       {seedOpen && <SeedDialog onSeed={handleRunDemo} onClose={() => setSeedOpen(false)} />}
 
       <FlagGroup onDismissed={(id) => setToasts((prev) => prev.filter((t) => t.id !== id))}>

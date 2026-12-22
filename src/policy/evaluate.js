@@ -1,5 +1,12 @@
-// The actor behind every automatic suspension and undo
+// The actor behind every automatic flag and undo
 export const AUTO = 'pitwall-auto';
+
+// What to call an agent. Only an admin suspends one; BLACK set by AUTO is Over limit, where direct edits still land.
+export function agentState(flag, blackFlagAll = false) {
+  if (blackFlagAll) return 'BLACK';
+  if (flag?.state !== 'BLACK') return 'GREEN';
+  return flag.by === AUTO ? 'OVER' : 'BLACK';
+}
 
 const VERDICT_RANK = { GREEN: 0, YELLOW: 1, RED: 2, BLACK: 3 };
 const ACTION_RANK = { ALLOW: 0, HOLD: 1, REVERT: 2, DENY: 3 };
@@ -54,14 +61,15 @@ export function evaluate(input, policies = [], stats = {}, flags = {}) {
   }
 
   const flag = flags?.[agentKey] || (actorId ? flags?.[actorId] : null);
+  const over = agentState(flag) === 'OVER';
   const suspended = flag?.state === 'BLACK' && {
     verdict: 'BLACK',
     action: lane === 'pitlane' ? 'DENY' : 'REVERT',
-    policyIds: ['black-flag'],
-    reasons: [`Agent ${agentKey || actorId} is suspended${flag.reason ? `: ${flag.reason}` : ''}`],
+    policyIds: [over ? 'over-limit' : 'black-flag'],
+    reasons: [`Agent ${agentKey || actorId} is ${over ? 'over its limit' : 'suspended'}${flag.reason ? `: ${flag.reason}` : ''}`],
   };
-  // Nobody chose an automatic suspension, so it only flags direct edits; a rule set to auto-undo still applies to them
-  const flagOnly = suspended && lane !== 'pitlane' && flag.by === AUTO;
+  // Nobody chose this state, so it only flags direct edits; a rule set to auto-undo still applies to them
+  const flagOnly = over && lane !== 'pitlane';
   if (suspended && !flagOnly) return suspended;
 
   let verdict = flagOnly ? 'BLACK' : 'GREEN';

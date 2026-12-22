@@ -2,7 +2,6 @@ import React, { useEffect, useRef, useState } from 'react';
 import { Box, Stack, Inline, Text } from '@atlaskit/primitives';
 import Heading from '@atlaskit/heading';
 import Button, { ButtonGroup } from '@atlaskit/button';
-import Modal, { ModalBody, ModalFooter, ModalHeader, ModalTitle } from '@atlaskit/modal-dialog';
 import { token } from '@atlaskit/tokens';
 import { ChangeStatus, FlagBadge, LaneLozenge, SimulatedLozenge } from './FlagBadge';
 import { formatTime, localizeTimes } from '../time';
@@ -10,12 +9,10 @@ import { formatTime, localizeTimes } from '../time';
 export function AgentPanel({ agentKey, totals, data, isAdmin, onBlackFlag, onRestore, onRewind, onRevert, onGenerateReport, onClose }) {
   const [report, setReport] = useState(null);
   const [loadingReport, setLoadingReport] = useState(false);
-  const [confirmFlag, setConfirmFlag] = useState(false);
 
   const panel = useRef(null);
   useEffect(() => {
     setReport(null);
-    setConfirmFlag(false);
     panel.current?.scrollIntoView({ block: 'nearest' }); // it opens below the feed
   }, [agentKey]);
 
@@ -30,7 +27,7 @@ export function AgentPanel({ agentKey, totals, data, isAdmin, onBlackFlag, onRes
   };
 
   if (!agentKey) return null;
-  const flagState = data?.flag?.state || 'GREEN';
+  const state = data?.state || 'GREEN';
   const events = data?.events || [];
   const receipt = data?.receipt;
 
@@ -48,7 +45,7 @@ export function AgentPanel({ agentKey, totals, data, isAdmin, onBlackFlag, onRes
         <Inline spread="space-between" alignBlock="center">
           <Inline space="space.100" alignBlock="center">
             <Heading size="small">{data?.registry?.displayName || agentKey}</Heading>
-            <FlagBadge flag={totals?.flag || flagState} />
+            <FlagBadge flag={totals?.flag || state} />
           </Inline>
           <Button appearance="subtle" onClick={onClose}>Close</Button>
         </Inline>
@@ -59,12 +56,9 @@ export function AgentPanel({ agentKey, totals, data, isAdmin, onBlackFlag, onRes
         </Inline>
 
         <Inline><ButtonGroup>
-          {isAdmin && (
-            flagState === 'BLACK' ? (
-              <Button appearance="primary" onClick={() => onRestore(agentKey)}>Restore agent</Button>
-            ) : (
-              <Button appearance="danger" onClick={() => setConfirmFlag(true)}>Black flag</Button>
-            )
+          {isAdmin && state !== 'GREEN' && <Button appearance="primary" onClick={() => onRestore(agentKey)}>Restore agent</Button>}
+          {isAdmin && state !== 'BLACK' && (
+            <Button appearance="danger" onClick={() => onBlackFlag(agentKey)}>{state === 'OVER' ? 'Enforce' : 'Black flag'}</Button>
           )}
           {isAdmin && <Button onClick={() => onRewind(agentKey)}>Rewind</Button>}
           <Button isDisabled={loadingReport} onClick={handleReport}>
@@ -132,23 +126,6 @@ export function AgentPanel({ agentKey, totals, data, isAdmin, onBlackFlag, onRes
           ))}
         </Stack>
       </Stack>
-      {confirmFlag && (
-        <Modal onClose={() => setConfirmFlag(false)}>
-          <ModalHeader>
-            <ModalTitle>Black-flag {agentKey}?</ModalTitle>
-          </ModalHeader>
-          <ModalBody>
-            <Stack space="space.100">
-              <Text>From now on, its Pit Lane requests are denied, and each direct edit it makes is undone where possible.</Text>
-              <Text>Nothing it did before is changed. Next, you can preview a Rewind of its earlier edits.</Text>
-            </Stack>
-          </ModalBody>
-          <ModalFooter>
-            <Button appearance="subtle" onClick={() => setConfirmFlag(false)}>Cancel</Button>
-            <Button appearance="danger" onClick={() => { setConfirmFlag(false); onBlackFlag(agentKey); }}>Black flag</Button>
-          </ModalFooter>
-        </Modal>
-      )}
     </Box>
   );
 }

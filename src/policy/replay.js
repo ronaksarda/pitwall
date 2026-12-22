@@ -11,9 +11,9 @@ export function replayRule(rule, rows) {
     .filter((r) => r.actor_kind !== 'human')
     .map((r) => ({ ...r, ts: Number(r.ts), agent: r.agent_name || r.actor_id }))
     .sort((a, b) => a.ts - b.ts);
-  const out = { checked: changes.length, flagged: 0, undoable: 0, suspended: 0, held: 0, denied: 0, hits: [] };
+  const out = { checked: changes.length, flagged: 0, undoable: 0, overLimit: 0, held: 0, denied: 0, hits: [] };
 
-  const flags = {}; // agents the rule would have suspended stay suspended
+  const flags = {}; // agents the rule would have put over the limit stay there
   changes.forEach((row, i) => {
     const prior = changes.slice(0, i).filter((p) => p.agent === row.agent && p.lane === row.lane && p.ts >= row.ts - windowMs).length;
     const res = evaluate(
@@ -37,7 +37,7 @@ export function replayRule(rule, rows) {
     else if (rule.type !== 'rate_limit' && ['put', 'transition'].includes(planRevert(row).kind)) out.undoable += 1;
     if (row.lane !== 'pitlane' && res.verdict === 'BLACK' && !flags[row.agent]) {
       flags[row.agent] = { state: 'BLACK', by: AUTO };
-      out.suspended += 1;
+      out.overLimit += 1;
     }
     out[effect] += 1;
     out.hits.push({ issueKey: row.issue_key, field: row.field_id, agent: row.agent, effect });

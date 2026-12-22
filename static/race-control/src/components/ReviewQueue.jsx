@@ -6,7 +6,7 @@ import Button, { ButtonGroup } from '@atlaskit/button';
 import Lozenge from '@atlaskit/lozenge';
 import Modal, { ModalBody, ModalFooter, ModalHeader, ModalTitle } from '@atlaskit/modal-dialog';
 import { token } from '@atlaskit/tokens';
-import { FlagBadge, OutcomeLozenge, SimulatedLozenge } from './FlagBadge';
+import { FlagBadge, flagOf, OutcomeLozenge, SimulatedLozenge } from './FlagBadge';
 import { WorkItemFacts } from './WorkItemFacts';
 import { formatTime } from '../time';
 import { shortcutKey } from '../shortcuts';
@@ -171,7 +171,7 @@ export function ReviewQueue({ queue = { held: [], violations: [], resolved: [] }
                       <Inline spread="space-between" alignBlock="center" shouldWrap>
                         <Stack space="space.050">
                           <Inline space="space.100" alignBlock="center" shouldWrap>
-                            <FlagBadge flag={ev.verdict} />
+                            <FlagBadge flag={flagOf(ev)} />
                             <SimulatedLozenge show={ev.attribution_source === 'demo'} />
                             <Text className="pw-tabular" weight="bold">{ev.issue_key}</Text>
                             <Text weight="medium">{ev.field_id}</Text>

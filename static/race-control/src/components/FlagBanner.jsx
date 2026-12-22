@@ -18,8 +18,9 @@ export function FlagBanner({
   busyDemo,
   hasDemo,
   demoRunning,
-  suspended,
+  stopped,
   onRewind,
+  onEnforce,
   onToggleBlackFlagAll,
   onExportCsv,
   onRunDemo,
@@ -93,22 +94,26 @@ export function FlagBanner({
             <Text>Pit Lane requests are denied, and each direct edit by an agent is undone where possible. Earlier edits stay.</Text>
           </SectionMessage>
         )}
-        {!blackFlagAll && suspended.length > 0 && (
-          <SectionMessage appearance="error" title={`Suspended: ${suspended.map((a) => a.displayName).join(', ')}`}>
-            <Stack space="space.100">
-              {suspended.map((a) => (
-                <Inline key={a.agentKey} space="space.100" alignBlock="center" shouldWrap>
-                  <Text>
-                    <strong>{a.displayName}</strong>: {a.flagReason}. Its Pit Lane requests are denied. {a.flagAuto
-                      ? 'Its direct edits are flagged, and none were undone because of this.'
-                      : 'Each new direct edit is undone where possible. Edits from before stay.'}
-                  </Text>
-                  {isAdmin && <Button spacing="compact" onClick={() => onRewind(a.agentKey)}>Rewind {a.displayName}</Button>}
-                </Inline>
-              ))}
-            </Stack>
-          </SectionMessage>
-        )}
+        {!blackFlagAll && [['OVER', 'warning', 'Over limit'], ['BLACK', 'error', 'Suspended']].map(([state, appearance, label]) => {
+          const agents = stopped.filter((a) => a.flag === state);
+          return agents.length > 0 && (
+            <SectionMessage key={state} appearance={appearance} title={`${label}: ${agents.map((a) => a.displayName).join(', ')}`}>
+              <Stack space="space.100">
+                {agents.map((a) => (
+                  <Inline key={a.agentKey} space="space.100" alignBlock="center" shouldWrap>
+                    <Text>
+                      <strong>{a.displayName}</strong>: {a.flagReason}. Its Pit Lane requests are denied. {state === 'OVER'
+                        ? 'Its direct edits still land and are only flagged. Enforce it to have new ones undone.'
+                        : 'Each new direct edit is undone where possible. Edits from before stay.'}
+                    </Text>
+                    {isAdmin && <Button spacing="compact" onClick={() => onRewind(a.agentKey)}>Rewind {a.displayName}</Button>}
+                    {isAdmin && state === 'OVER' && <Button spacing="compact" onClick={() => onEnforce(a.agentKey)}>Enforce</Button>}
+                  </Inline>
+                ))}
+              </Stack>
+            </SectionMessage>
+          );
+        })}
       </Stack>
       {confirmAll && (
         <Modal onClose={() => setConfirmAll(false)}>

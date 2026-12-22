@@ -139,8 +139,8 @@ export async function processIssueEvent(event, { lane = 'trackwatch', bypassTrac
     await publishFeedEvent({ id: row.id, verdict: evalRes.verdict, issueKey });
   }
 
-  // Suspends and alerts, undoes nothing. Re-read: a parallel event may have flagged it already
-  if (rateLimitReason && (await getFlag(names))?.state !== 'BLACK') {
+  // Marks the agent Over limit and alerts, undoes nothing
+  if (rateLimitReason) {
     await blackFlag({ agentName: names[0], reason: rateLimitReason }, { accountId: AUTO }, { skipPermCheck: true });
   }
 
