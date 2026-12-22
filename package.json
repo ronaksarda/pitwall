@@ -17,5 +17,8 @@
     "@forge/realtime": "^1.0.3",
     "@forge/resolver": "^2.0.2",
     "@forge/sql": "^4.0.13"
+  },
+  "overrides": {
+    "prosemirror-view": "^1.42.3"
   }
 }
