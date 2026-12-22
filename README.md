@@ -45,6 +45,7 @@ If your rate limit rule is changed or off, the demo says that `release-bot` was 
 - **Not everything can be undone.** Description edits, comments and deletions cannot, nor can a status change with no transition back, a field whose old value Jira did not report, or a change that Jira logged in several parts, which can happen with fix versions.
 - **Blocking links are read from Jira's "Blocks" link type.** It is recognised by its name, or by its two descriptions ("blocks" and "is blocked by"). If both were changed or translated, blocking links are not shown.
 - **Rewind works on 300 direct edits at a time.** Use **Show older edits** for the rest. An older edit waits until the newer ones on the same field are undone. Work items you cannot browse are counted, not touched. It only knows edits Pit Wall has logged.
+- **An automatic undo gives up on a loop.** If an agent, such as an automation rule, makes the same field change again each time, Pit Wall undoes that field on that work item 3 times in 10 minutes. After that it leaves the change in **Needs review** and says why.
 - **Black-flag all** covers every app account, including Jira Automation and sync apps: each new direct edit is undone where possible. Earlier edits stay.
 - The workflow validator allows the transition if Pit Wall itself fails, so it cannot freeze your workflow.
 - People see changes only on issues they can browse. Rows about deleted issues are shown to Jira admins only.

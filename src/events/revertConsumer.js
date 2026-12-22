@@ -2,11 +2,15 @@ import { executeRevert } from '../revert/revert.js';
 import { getPlan, dropPlan } from '../revert/rewind.js';
 import { runDemo } from '../demo/seed.js';
 import { kv } from '../store/kv.js';
-import { getEventById, markReverted, setOutcome } from '../store/sql.js';
+import { getEventById, markReverted, setOutcome, countReverts } from '../store/sql.js';
 import { jiraClient } from '../jira/client.js';
 import { publishFeedEvent } from '../realtime/publish.js';
 import { saveReceipt } from '../revert/receipts.js';
+import { AUTO } from '../policy/evaluate.js';
 import { logError } from '../log.js';
+
+const LOOP_UNDOS = 3;
+const LOOP_MINUTES = 10;
 
 const deps = {
   kv,
@@ -32,6 +36,19 @@ async function autoRevert(eventId, issueKey, by, rewindId) {
     logError('auto-revert outcome', issueKey, err);
   }
   return res.reason || 'cannot be undone';
+}
+
+// Jira Automation can make the same edit again each time it is undone. Leaves the edit for a person after a few rounds.
+async function stopsLoop(eventId) {
+  const row = await getEventById(eventId);
+  if (!row || row.reverted) return false;
+  if ((await countReverts(row, AUTO, Date.now() - LOOP_MINUTES * 60_000)) < LOOP_UNDOS) return false;
+  const why = `Not undone: Pit Wall already undid this agent's change to this field ${LOOP_UNDOS} times in ${LOOP_MINUTES} minutes, and the agent made it again`;
+  const reasons = JSON.parse(row.reasons || '[]');
+  if (reasons.includes(why)) return true; // queue events can arrive twice
+  await setOutcome(eventId, 'kept', { val: row.to_val, str: row.to_str, reasons: [...reasons, why] });
+  await publishFeedEvent({ type: 'not_reverted', eventId, issueKey: row.issue_key });
+  return true;
 }
 
 async function displayNameOf(by) {
@@ -90,7 +107,7 @@ export async function revertConsumer(event) {
     return;
   }
 
-  if (payload.eventId) {
-    await autoRevert(payload.eventId, payload.issueKey, payload.by || 'pitwall-auto');
+  if (payload.eventId && !(await stopsLoop(payload.eventId))) {
+    await autoRevert(payload.eventId, payload.issueKey, AUTO);
   }
 }

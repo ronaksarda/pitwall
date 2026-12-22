@@ -185,6 +185,7 @@ export function ReviewQueue({ queue = { held: [], violations: [], resolved: [] }
                           <Text size="small" color="color.text.subtle">
                             {ev.agent_name || ev.actor_id} · {formatTime(ev.ts)}
                           </Text>
+                          <Text size="small">{JSON.parse(ev.reasons || '[]').join('. ')}</Text>
                         </Stack>
                         <Button className="pw-row-btn" appearance="warning" onClick={() => setConfirmEvent(ev)}>
                           Revert

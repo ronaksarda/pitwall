@@ -716,12 +716,127 @@ describe('work item facts', () => {
   });
 });
 
+describe('two apps with one display name', () => {
+  const twin = (n) => `app-twin-${n}`;
+  const editBy = (n, issueKey, to = 'New') => {
+    state.users[twin(n)] = { accountType: 'app', displayName: 'Sync' };
+    state.issues[issueKey] ??= { ...structuredClone(state.issues['PW-1']), summary: to };
+    return onIssueEvent(edit({ atlassianId: twin(n), issue: { key: issueKey } }, { fieldId: 'summary', to: null, fromString: 'Old', toString: to }));
+  };
+  const suspend = (agentName) => app.resolver('blackFlag', { agentName }, 'boss');
+
+  beforeEach(async () => {
+    await editBy(1, 'PW-11');
+    await editBy(2, 'PW-12');
+  });
+
+  it('get a row each, and Rewind and Enforce refuse the shared name', async () => {
+    const { rows: tower } = await app.resolver('getTower');
+    assert.deepEqual(tower.map((r) => r.agentKey).sort(), [twin(1), twin(2)]);
+    assert.ok(tower.every((r) => /^Sync \(/.test(r.displayName) && r.changes === 1));
+    assert.notEqual(tower[0].displayName, tower[1].displayName);
+    await assert.rejects(preview('Sync'), /2 accounts/);
+    await assert.rejects(suspend('Sync'), /2 accounts/);
+    await assert.rejects(app.resolver('restore', { agentName: 'Sync' }, 'boss'), /2 accounts/);
+    assert.deepEqual(await getAllFlags(), {});
+  });
+
+  it('are rewound and suspended apart by account id', async () => {
+    const seen = await preview(twin(2));
+    assert.deepEqual(seen.fields.map((f) => f.issueKey), ['PW-12']);
+    await suspend(twin(2));
+    const flags = Object.fromEntries((await app.resolver('getTower')).rows.map((r) => [r.agentKey, r.flag]));
+    assert.deepEqual([flags[twin(1)], flags[twin(2)]], ['GREEN', 'BLACK']);
+    assert.deepEqual((await app.resolver('getAgent', { agentKey: twin(1) })).events.map((e) => e.issue_key), ['PW-11']);
+    await editBy(1, 'PW-13');
+    assert.equal(state.queue.length, 0);
+    await editBy(2, 'PW-14');
+    assert.equal(state.queue.length, 1);
+  });
+
+  it('do not use up each other\'s rate limit', async () => {
+    for (let i = 0; i < 7; i += 1) {
+      await editBy(1, `PW-2${i}`);
+      await editBy(2, `PW-3${i}`);
+    }
+    assert.deepEqual(await getAllFlags(), {});
+  });
+});
+
 describe('the Blocks link type', () => {
   it('is known by its name or by both descriptions', () => {
     const type = { name: 'Blocks', inward: 'is blocked by', outward: 'blocks' };
     assert.ok(isBlocks(type) && isBlocks({ ...type, name: 'Dependency' }) && isBlocks({ ...type, outward: 'holds up' }));
     assert.ok(!isBlocks({ ...type, name: 'Dependency', outward: 'holds up' }));
     assert.ok(!isBlocks({ name: 'Relates', inward: 'relates to', outward: 'relates to' }) && !isBlocks(undefined));
+  });
+});
+
+describe('a Rewind delivered again midway', () => {
+  const start = async () => {
+    for (const key of ['PW-2', 'PW-3']) state.issues[key] = structuredClone(state.issues['PW-1']);
+    for (const key of ['PW-1', 'PW-2', 'PW-3']) await chain('summary', ['Old', 'New'], key);
+    await confirm((await preview('AutoBot')).previewId);
+    return state.queue.shift();
+  };
+  const receiptAfter = async (job) => {
+    await revertConsumer({ body: job });
+    return (await app.resolver('getTower')).receipt.summary;
+  };
+
+  it('counts what it already undid, but not what someone else undid', async () => {
+    const job = await start();
+    const byIssue = Object.fromEntries(rows().map((r) => [r.issue_key, r.id]));
+    await revert(byIssue['PW-3']);
+    const plan = structuredClone(state.kv.get(`rewind:${job.previewId}`));
+    // The first delivery got as far as PW-1
+    state.kv.set(`rewind:${job.previewId}`, { ...plan, undo: plan.undo.filter((u) => u.issueKey === 'PW-1') });
+    await revertConsumer({ body: job });
+    assert.equal(state.issues['PW-1'].summary, 'Old');
+    for (const k of [...state.kv.keys()]) if (k.startsWith('receipt:')) state.kv.delete(k);
+    state.kv.set(`rewind:${job.previewId}`, plan);
+    assert.equal(await receiptAfter(job), '2 undone');
+  });
+
+  it('finishes an edit it was cut off on, whether or not Jira had taken it', async () => {
+    const job = await start();
+    const byIssue = Object.fromEntries(rows().map((r) => [r.issue_key, r.id]));
+    for (const key of ['PW-1', 'PW-2']) state.kv.set(`revert:ev:${byIssue[key]}`, { at: Date.now(), by: 'boss', rewindId: job.previewId });
+    state.issues['PW-1'].summary = 'Old'; // written, not yet logged
+    assert.equal(await receiptAfter(job), '3 undone');
+    assert.deepEqual(['PW-1', 'PW-2', 'PW-3'].map((k) => state.issues[k].summary), ['Old', 'Old', 'Old']);
+    assert.ok(rows().every((r) => r.reverted));
+  });
+});
+
+describe('an automation rule that re-applies its edit', () => {
+  const reapply = async () => {
+    state.issues['PW-1'].labels = ['z'];
+    const [id] = await agentEdit({}, { fieldId: 'labels', to: null, fromString: 'a', toString: 'z' });
+    await drain();
+    return rows().find((r) => r.id === id);
+  };
+
+  it('is undone 3 times in 10 minutes, then left for review with the reason', async () => {
+    await agentEdit();
+    await blackFlag({ agentName: 'AutoBot' }, { accountId: 'boss' });
+    for (let i = 0; i < 3; i += 1) assert.equal((await reapply()).reverted, 1);
+    const fourth = await reapply();
+    assert.deepEqual([fourth.reverted, fourth.outcome, fourth.to_str], [0, 'kept', 'z']);
+    assert.match(fourth.reasons, /3 times in 10 minutes/);
+    assert.deepEqual(state.issues['PW-1'].labels, ['z']);
+    assert.ok((await app.resolver('getQueue')).violations.some((v) => v.id === fourth.id));
+
+    // Another field is not affected, and old undos do not count
+    state.issues['PW-1'].summary = 'New';
+    const [other] = await agentEdit({}, { fieldId: 'summary', to: null, fromString: 'Old', toString: 'New' });
+    await drain();
+    assert.equal(rows().find((r) => r.id === other).reverted, 1);
+    state.db.exec("UPDATE agent_events SET reverted_at = reverted_at - 660000 WHERE reverted = 1");
+    assert.equal((await reapply()).reverted, 1);
+    // An admin can still undo what was left
+    state.issues['PW-1'].labels = ['z'];
+    assert.equal((await app.resolver('revert', { eventId: fourth.id }, 'boss')).status, 'REVERTED');
   });
 });
 

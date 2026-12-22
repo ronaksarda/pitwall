@@ -283,6 +283,15 @@ export async function towerStats(sinceMinutes = 1440, splitNames = []) {
   return res?.rows || [];
 }
 
+export async function countReverts({ actor_id: actorId, issue_key: issueKey, field_id: fieldId }, by, sinceMs) {
+  await ensureMigrated();
+  const res = await sql
+    .prepare('SELECT COUNT(*) AS cnt FROM agent_events WHERE issue_key = ? AND actor_id = ? AND field_id = ? AND reverted = 1 AND reverted_by = ? AND reverted_at >= ?')
+    .bindParams(issueKey, actorId, fieldId, by, Number(sinceMs))
+    .execute();
+  return Number(res?.rows?.[0]?.cnt || 0);
+}
+
 export async function deleteDemoEvents() {
   await ensureMigrated();
   await sql
