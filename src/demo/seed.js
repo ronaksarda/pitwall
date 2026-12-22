@@ -37,8 +37,11 @@ const demoTrace = () => `pitwall-demo-${crypto.randomUUID()}`;
 
 const standardType = (project) => (project.issueTypes || []).find((t) => !t.subtask && !t.hierarchyLevel);
 
+// Software projects first, so the default is never a service desk when there is a choice
+const softwareFirst = (a, b) => (b.projectTypeKey === 'software') - (a.projectTypeKey === 'software');
+
 async function usableProjects() {
-  return (await jiraClient.searchProjects()).filter(standardType);
+  return (await jiraClient.searchProjects()).filter(standardType).sort(softwareFirst);
 }
 
 export async function demoProjects() {

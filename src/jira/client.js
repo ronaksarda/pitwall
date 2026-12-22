@@ -80,7 +80,7 @@ export const jiraClient = {
 
   // As the user, so the demo lands in a project the admin can open
   async searchProjects() {
-    const res = await api.asUser().requestJira(route`/rest/api/3/project/search?maxResults=20&expand=issueTypes`);
+    const res = await api.asUser().requestJira(route`/rest/api/3/project/search?maxResults=100&expand=issueTypes`);
     if (!res.ok) throw new Error(`Jira project search failed (${res.status})`);
     return (await parseJson(res))?.values || [];
   },

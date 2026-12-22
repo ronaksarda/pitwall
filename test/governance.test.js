@@ -898,6 +898,12 @@ describe('demo', () => {
   const demo = async () => (await app.resolver('getTower')).demo;
   const seed = async () => { await run('all'); await drain(); };
 
+  it('offers software projects before service desks', async () => {
+    const [project] = state.projects;
+    state.projects = [{ ...project, id: '2', key: 'DESK', projectTypeKey: 'service_desk' }, { ...project, projectTypeKey: 'software' }];
+    assert.deepEqual((await app.resolver('demoProjects')).projects.map((p) => p.key), ['DEMO', 'DESK']);
+  });
+
   it('seeds in the queue: real writes, a suspension, nothing undone until the admin presses Rewind', async () => {
     const untouched = structuredClone(state.issues['PW-1']);
     assert.deepEqual((await app.resolver('demoProjects')).projects, [{ id: '1', key: 'DEMO', name: 'Demo project' }]);
