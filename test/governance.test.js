@@ -1086,3 +1086,25 @@ describe('Over limit', () => {
     assert.equal((await update('labels', 'c')).status, 'APPLIED');
   });
 });
+
+describe('answers an agent can act on', () => {
+  it('name the rule, the reason and the next step', async () => {
+    const held = await app.aGovernedUpdate({ agentName: 'bot', issueKey: 'PW-1', field: 'priority', newValue: 'Highest', reason: 'r' }, actionCtx);
+    assert.deepEqual(held.rules, [{ id: 'no-priority-edits', reason: 'Field "priority" is guarded by no-priority-edits' }]);
+    assert.equal(held.nextStep.code, 'wait_for_approval');
+    const ask = (over = {}) => app.aPreflight({ agentName: 'bot', issueKey: 'PW-1', field: 'priority', newValue: 'Low', ...over }, actionCtx);
+    assert.equal((await ask()).nextStep.code, 'submit_and_wait');
+    assert.deepEqual([(await ask({ field: 'summary' })).nextStep.code, (await ask({ field: 'summary' })).rules], ['proceed', []]);
+    await blackFlag({ agentName: 'bot' }, ctx);
+    const denied = await update('summary', 'x');
+    assert.deepEqual([denied.status, denied.rules[0].id, denied.nextStep.code], ['DENIED', 'black-flag', 'ask_admin']);
+    state.canEdit = false;
+    assert.equal((await update('labels', 'x')).nextStep.code, 'ask_admin');
+  });
+
+  it('a breach under an unproven name says to wait', async () => {
+    await savePolicies([{ id: 'r', type: 'rate_limit', enabled: true, limit: 1, windowMinutes: 1, action: 'HOLD' }]);
+    for (const v of ['a', 'b']) await update('summary', v);
+    assert.equal((await update('summary', 'c')).nextStep.code, 'wait_and_retry');
+  });
+});

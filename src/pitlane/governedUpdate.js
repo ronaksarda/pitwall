@@ -111,6 +111,26 @@ export function isRateLimitBlack({ verdict, policyIds }) {
   return verdict === 'BLACK' && !policyIds.some((id) => STOPPED.includes(id));
 }
 
+const NEXT_STEPS = {
+  proceed: 'Call governed-update with the same values.',
+  submit_and_wait: 'You may call governed-update once. A person must approve the change before it is written.',
+  wait_for_approval: 'Do not send this change again. Call check-approval with the approvalId later.',
+  wait_and_retry: 'Stop sending changes until the rate window has passed, then continue more slowly.',
+  ask_admin: 'Stop, and tell the user. Only a Jira admin can change this.',
+  drop_change: 'Do not retry this change or try another route. Tell the user which rule stopped it.',
+};
+
+// The rules behind an answer and the one thing the agent should do next, as fields it can act on
+function guidance(code, { policyIds, reasons }) {
+  return { rules: policyIds.map((id, i) => ({ id, reason: reasons[i] })), nextStep: { code, text: NEXT_STEPS[code] } };
+}
+
+function afterDenial(evalRes, bound) {
+  // Waiting helps only while the agent is not marked Over limit, which needs a bound name
+  if (isRateLimitBlack(evalRes)) return bound ? 'ask_admin' : 'wait_and_retry';
+  return [...STOPPED, 'caller-mismatch'].some((id) => evalRes.policyIds.includes(id)) ? 'ask_admin' : 'drop_change';
+}
+
 // Shared by preflight and governedUpdate. Agents may use their registry key or display name.
 // The name is self-declared, unless the registry entry names the one account that may use it.
 async function evaluateProposal({ agentName, issueKey, field, newValue }, accountId) {
@@ -150,16 +170,18 @@ async function evaluateProposal({ agentName, issueKey, field, newValue }, accoun
 
 export async function preflightPolicy({ agentName, issueKey, field, newValue }, ctx) {
   validateProposal({ agentName, issueKey, field });
-  const { evalRes } = await evaluateProposal({ agentName, issueKey, field, newValue }, ctx?.accountId);
+  const { evalRes, bound } = await evaluateProposal({ agentName, issueKey, field, newValue }, ctx?.accountId);
 
   const wouldDeny = isDenied(evalRes);
+  const wouldHold = !wouldDeny && (evalRes.action === 'HOLD' || evalRes.verdict === 'YELLOW');
   return {
     verdict: evalRes.verdict,
     action: evalRes.action,
     reasons: evalRes.reasons,
     policyIds: evalRes.policyIds,
     wouldDeny,
-    wouldHold: !wouldDeny && (evalRes.action === 'HOLD' || evalRes.verdict === 'YELLOW'),
+    wouldHold,
+    ...guidance(wouldDeny ? afterDenial(evalRes, bound) : wouldHold ? 'submit_and_wait' : 'proceed', evalRes),
   };
 }
 
@@ -173,7 +195,8 @@ export async function governedUpdate(
   if (!skipPermCheck) {
     const canEdit = Boolean(ctx?.accountId) && (await jiraClient.checkPermission('EDIT_ISSUES', issueKey, ctx.accountId));
     if (!canEdit) {
-      return { status: 'DENIED', message: `DENIED: caller lacks EDIT_ISSUES on ${issueKey}`, verdict: 'RED' };
+      const reasons = [`caller lacks EDIT_ISSUES on ${issueKey}`];
+      return { status: 'DENIED', message: `DENIED: ${reasons[0]}`, verdict: 'RED', ...guidance('ask_admin', { policyIds: ['edit-permission'], reasons }) };
     }
   }
 
@@ -205,7 +228,7 @@ export async function governedUpdate(
 
   let result;
   if (isDenied(evalRes)) {
-    result = { status: 'DENIED', message: `DENIED: ${evalRes.reasons.join('; ')}`, verdict: evalRes.verdict, eventId };
+    result = { status: 'DENIED', message: `DENIED: ${evalRes.reasons.join('; ')}`, verdict: evalRes.verdict, eventId, ...guidance(afterDenial(evalRes, bound), evalRes) };
   } else if (evalRes.action === 'HOLD' || evalRes.verdict === 'YELLOW') {
     const approvalId = crypto.randomUUID();
     await kv.set(`approval:${approvalId}`, {
@@ -230,7 +253,7 @@ export async function governedUpdate(
       decidedBy: null,
       decidedAt: null,
     });
-    result = { status: 'HELD_FOR_APPROVAL', approvalId, message: `HELD_FOR_APPROVAL:${approvalId}`, verdict: evalRes.verdict, eventId };
+    result = { status: 'HELD_FOR_APPROVAL', approvalId, message: `HELD_FOR_APPROVAL:${approvalId}`, verdict: evalRes.verdict, eventId, ...guidance('wait_for_approval', evalRes) };
   } else {
     // Without the old value a later revert would blank the field
     if (!from) throw new Error(`Could not read ${field} on ${issueKey}, so nothing was written. Try again.`);

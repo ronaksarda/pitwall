@@ -115,7 +115,8 @@ modules:
       function: aPreflight
       actionVerb: GET
       description: Dry-run Pit Wall policy check before calling governed-update.
-        Returns {verdict, reasons, wouldHold} without writing to Jira.
+        Returns {verdict, reasons, wouldHold, wouldDeny, rules, nextStep}
+        without writing to Jira.
         Unregistered agentName always returns YELLOW (wouldHold=true).
       inputs:
         agentName:
@@ -146,7 +147,9 @@ modules:
       description: Policy-checked Jira write via Pit Lane. Returns APPLIED,
         APPLIED_DIFFERENT (Jira now holds something else), APPLIED_UNVERIFIED,
         HELD_FOR_APPROVAL:<id>, or DENIED:<reason>. Unregistered agents are
-        always held or denied. Only a person can approve, in Jira.
+        always held or denied. Held and denied answers carry rules (id and
+        reason) and nextStep (code and text); follow nextStep. Only a person
+        can approve, in Jira.
       inputs:
         agentName:
           title: Agent name
