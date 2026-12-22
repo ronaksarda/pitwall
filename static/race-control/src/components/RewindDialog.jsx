@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { invoke } from '@forge/bridge';
+import { errorText } from '../errors';
 import { Stack, Inline, Text } from '@atlaskit/primitives';
 import Button, { ButtonGroup } from '@atlaskit/button';
 import SectionMessage from '@atlaskit/section-message';
@@ -54,7 +55,7 @@ export function RewindDialog({ agentKey, agentName, onStarted, onClose }) {
     setError(null);
     invoke('previewRewind', { agentKey, ...range })
       .then((res) => current && setPreview(res))
-      .catch((err) => current && setError(err?.message || 'Preview failed.'));
+      .catch((err) => current && setError(errorText(err, 'Preview failed.')));
     return () => { current = false; };
   }, [agentKey, range]);
 
@@ -63,7 +64,7 @@ export function RewindDialog({ agentKey, agentName, onStarted, onClose }) {
     try {
       onStarted(await invoke('confirmRewind', { previewId: preview.previewId, leftOut }));
     } catch (err) {
-      setError(err?.message || 'Rewind could not start.');
+      setError(errorText(err, 'Rewind could not start.'));
       setPreview(null);
       setBusy(false);
     }

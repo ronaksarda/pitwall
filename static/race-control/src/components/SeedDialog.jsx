@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { invoke } from '@forge/bridge';
+import { errorText } from '../errors';
 import { Stack, Text } from '@atlaskit/primitives';
 import Button from '@atlaskit/button';
 import Modal, { ModalBody, ModalFooter, ModalHeader, ModalTitle } from '@atlaskit/modal-dialog';
@@ -16,7 +17,7 @@ export function SeedDialog({ onSeed, onClose }) {
         setProjects(res.projects);
         setProjectId(res.projects[0]?.id || '');
       })
-      .catch((err) => setError(err?.message || 'Could not list projects.'));
+      .catch((err) => setError(errorText(err, 'Could not list projects.')));
   }, []);
 
   const project = projects?.find((p) => p.id === projectId);

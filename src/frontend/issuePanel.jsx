@@ -11,6 +11,7 @@ import ForgeReconciler, {
   useProductContext,
 } from '@forge/react';
 import { invoke } from '@forge/bridge';
+import { errorText } from './errors';
 
 const VERDICT_APPEARANCE = {
   GREEN: 'success',
@@ -61,7 +62,7 @@ const IssuePanel = () => {
       setError(null);
     } catch (err) {
       setEvents([]);
-      setError(err?.message || 'Could not load Pit Wall telemetry.');
+      setError(errorText(err, 'Could not load Pit Wall telemetry.'));
     }
   };
 
@@ -78,7 +79,7 @@ const IssuePanel = () => {
       if (res?.status === 'REVERTED') setNotice(`Reverted ${res.field} on ${res.issueKey}.`);
       else setError(res?.message || `Not reverted: ${res?.status}`);
     } catch (err) {
-      setError(err?.message || 'Revert failed.');
+      setError(errorText(err, 'Revert failed.'));
     } finally {
       setBusyId(null);
     }
@@ -94,7 +95,7 @@ const IssuePanel = () => {
       await load();
       setNotice(res?.note || (decision === 'approve' ? 'Approved and written to Jira.' : 'Denied.'));
     } catch (err) {
-      setError(err?.message || 'Approval action failed.');
+      setError(errorText(err, 'Approval action failed.'));
     } finally {
       setBusyId(null);
     }

@@ -13,6 +13,7 @@ import { ReviewQueue } from './components/ReviewQueue';
 import { AgentPanel } from './components/AgentPanel';
 import { RewindDialog } from './components/RewindDialog';
 import { SuspendDialog } from './components/SuspendDialog';
+import { errorText } from './errors';
 import { SeedDialog } from './components/SeedDialog';
 import { formatTime } from './time';
 
@@ -35,7 +36,7 @@ class PanelBoundary extends React.Component {
     if (this.state.err) {
       return (
         <SectionMessage appearance="error" title="Panel error">
-          <Text>{this.state.err.message}</Text>
+          <Text>{errorText(this.state.err)}</Text>
         </SectionMessage>
       );
     }
@@ -92,7 +93,7 @@ export default function App() {
       setIsAdmin(Boolean(pRes?.isAdmin));
       setError(null);
     } catch (err) {
-      setError(err?.message || 'Could not load telemetry. Check Jira connection and retry.');
+      setError(errorText(err, 'Could not load telemetry. Check Jira connection and retry.'));
     } finally {
       setLoading(false);
     }
@@ -148,7 +149,7 @@ export default function App() {
       pushToast(decision === 'approve' ? `Approved ${res?.proposal?.issueKey}` : `Denied ${res?.proposal?.issueKey}`, res?.note);
       await refresh();
     } catch (err) {
-      pushToast('Action blocked', err?.message || 'Permission check failed.');
+      pushToast('Action blocked', errorText(err, 'Permission check failed.'));
     }
   };
 
@@ -162,7 +163,7 @@ export default function App() {
       }
       await refresh();
     } catch (err) {
-      pushToast('Revert failed', err?.message || 'Permission check failed.');
+      pushToast('Revert failed', errorText(err, 'Permission check failed.'));
     }
   };
 
@@ -173,7 +174,7 @@ export default function App() {
       setRewindAgent(agentKey);
       await refresh();
     } catch (err) {
-      pushToast('Not suspended', err?.message);
+      pushToast('Not suspended', errorText(err));
     }
   };
 
@@ -186,7 +187,7 @@ export default function App() {
       pushToast(`Restored ${nameOf(agentKey)}`);
       await refresh();
     } catch (err) {
-      pushToast('Not restored', err?.message);
+      pushToast('Not restored', errorText(err));
     }
   };
 
@@ -197,7 +198,7 @@ export default function App() {
       pushToast(res?.blackFlagAll ? 'All agents are suspended' : 'Black flag lifted for all');
       await refresh();
     } catch (err) {
-      pushToast('Admin required', err?.message);
+      pushToast('Admin required', errorText(err));
     }
   };
 
@@ -236,7 +237,7 @@ export default function App() {
       URL.revokeObjectURL(url);
       pushToast(`Exported ${rows.length} audit row(s)`);
     } catch (err) {
-      pushToast('Export failed', err?.message);
+      pushToast('Export failed', errorText(err));
     }
   };
 
@@ -245,7 +246,7 @@ export default function App() {
       const res = await invoke('runDemo', { scene: 'all', projectId });
       pushToast('Demo started', res?.message);
     } catch (err) {
-      pushToast('Demo not started', err?.message);
+      pushToast('Demo not started', errorText(err));
     }
     setSeedOpen(false);
     await refresh();
@@ -262,7 +263,7 @@ export default function App() {
       const res = await invoke('runDemo', { scene: 'reset' });
       pushToast('Demo reset', res?.message);
     } catch (err) {
-      pushToast('Reset failed', err?.message || 'Could not reset demo.');
+      pushToast('Reset failed', errorText(err, 'Could not reset demo.'));
     } finally {
       await refresh(); // also after a failure: some issues may exist and need Reset
       setBusyDemo(false);

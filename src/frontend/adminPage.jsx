@@ -13,6 +13,7 @@ import ForgeReconciler, {
   Select,
 } from '@forge/react';
 import { invoke } from '@forge/bridge';
+import { errorText } from './errors';
 
 const FLAG_ONLY = { label: 'Direct edits: flag only', value: 'HOLD' };
 const UNDO = { label: 'Direct edits: undo automatically', value: 'REVERT' };
@@ -44,7 +45,7 @@ const AdminPage = () => {
       setRegistry(rRes?.registry || {});
       setSettings(sRes || { blackFlagAll: false, logHumans: false });
     } catch (err) {
-      setMsg({ type: 'error', text: err?.message || 'Failed to load Stewards Room.' });
+      setMsg({ type: 'error', text: errorText(err, 'Failed to load Stewards Room.') });
     }
   };
 
@@ -59,7 +60,7 @@ const AdminPage = () => {
       setPolicies(res?.policies || []);
       setMsg({ type: 'success', text: `Direct edits that break "${p.name || p.id}" are now ${action === 'REVERT' ? 'undone automatically' : 'flagged only'}.` });
     } catch (err) {
-      setMsg({ type: 'error', text: err?.message || 'Permission required to edit policies.' });
+      setMsg({ type: 'error', text: errorText(err, 'Permission required to edit policies.') });
     }
   };
 
@@ -69,7 +70,7 @@ const AdminPage = () => {
       setPolicies(res?.policies || []);
       setMsg({ type: 'success', text: `Policy "${p.name || p.id}" ${!p.enabled ? 'enabled' : 'disabled'}.` });
     } catch (err) {
-      setMsg({ type: 'error', text: err?.message || 'Permission required to edit policies.' });
+      setMsg({ type: 'error', text: errorText(err, 'Permission required to edit policies.') });
     }
   };
 
@@ -105,7 +106,7 @@ const AdminPage = () => {
         text: `Replay of "${rule.name || rule.id || 'new rule'}" over the latest ${r.checked} logged agent changes (7 days, 500 at most). Direct edits: it would have flagged ${r.flagged}. ${rule.type === 'rate_limit' ? `It would have put ${r.overLimit} agent(s) over the limit; a rate limit never undoes edits.` : `With auto-undo on, up to ${r.undoable} of those would also have been undone; an edit that was changed again is left alone.`} Pit Lane: ${r.held} held, ${r.denied} denied. ${examples ? `Examples: ${examples}. ` : ''}Nothing was changed.`,
       });
     } catch (err) {
-      setMsg({ type: 'error', text: err?.message || 'Replay failed.' });
+      setMsg({ type: 'error', text: errorText(err, 'Replay failed.') });
     }
   };
 
@@ -119,7 +120,7 @@ const AdminPage = () => {
       setRuleName('');
       setMsg({ type: 'success', text: `Saved policy "${policy.name}".` });
     } catch (err) {
-      setMsg({ type: 'error', text: err?.message || 'Failed to save policy.' });
+      setMsg({ type: 'error', text: errorText(err, 'Failed to save policy.') });
     }
   };
 
@@ -129,7 +130,7 @@ const AdminPage = () => {
       setPolicies(res?.policies || []);
       setMsg({ type: 'success', text: `Deleted policy "${id}".` });
     } catch (err) {
-      setMsg({ type: 'error', text: err?.message || 'Failed to delete policy.' });
+      setMsg({ type: 'error', text: errorText(err, 'Failed to delete policy.') });
     }
   };
 
@@ -139,7 +140,7 @@ const AdminPage = () => {
       setSettings(res);
       setMsg({ type: 'warning', text: label });
     } catch (err) {
-      setMsg({ type: 'error', text: err?.message || 'Admin permission required.' });
+      setMsg({ type: 'error', text: errorText(err, 'Admin permission required.') });
     }
   };
 
@@ -157,7 +158,7 @@ const AdminPage = () => {
       setAllowedAccountId('');
       setMsg({ type: 'success', text: 'Agent registered.' });
     } catch (err) {
-      setMsg({ type: 'error', text: err?.message || 'Failed to register agent.' });
+      setMsg({ type: 'error', text: errorText(err, 'Failed to register agent.') });
     }
   };
 
@@ -167,7 +168,7 @@ const AdminPage = () => {
       setRegistry(res?.registry || {});
       setMsg({ type: 'success', text: `Removed ${key} from registry.` });
     } catch (err) {
-      setMsg({ type: 'error', text: err?.message || 'Failed to remove agent.' });
+      setMsg({ type: 'error', text: errorText(err, 'Failed to remove agent.') });
     }
   };
 
@@ -191,7 +192,7 @@ const AdminPage = () => {
           : `Rate limits apply to ${name} again.`,
       });
     } catch (err) {
-      setMsg({ type: 'error', text: err?.message || 'Permission required to edit policies.' });
+      setMsg({ type: 'error', text: errorText(err, 'Permission required to edit policies.') });
     }
   };
 
