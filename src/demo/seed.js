@@ -30,7 +30,8 @@ const BULK_TITLES = [
 ];
 const HOLD_TITLE = 'Customers cannot update their billing address';
 const VIOLATION_TITLE = 'Document the new onboarding steps';
-const TITLES = [...BULK_TITLES, HOLD_TITLE, VIOLATION_TITLE].map((t) => `[Pit Wall demo] ${t}`);
+const demoTitle = (t) => `[Pit Wall demo] ${t}`;
+const TITLES = [...BULK_TITLES, HOLD_TITLE, VIOLATION_TITLE].map(demoTitle);
 
 // Track Watch skips our own traces, so each demo edit is logged once, by logEdit
 const demoTrace = () => `pitwall-demo-${crypto.randomUUID()}`;
@@ -250,7 +251,7 @@ async function seedDemo(run) {
     for (const [field, label] of Object.entries(SKIPPED_LABEL)) if (failed.has(field)) skipped.push(label);
     // Unregistered, so it is held whatever the site's rules are. Requested by nobody real, so the admin can approve it
     const hold = await governedUpdate(
-      { agentName: REQUESTER, issueKey: holdKey, field: 'summary', newValue: `${HOLD_TITLE} (EU accounts)`, reason: 'Narrow down the affected customers' },
+      { agentName: REQUESTER, issueKey: holdKey, field: 'summary', newValue: demoTitle(`${HOLD_TITLE} (EU accounts)`), reason: 'Narrow down the affected customers' },
       { accountId: 'pitwall-demo' },
       { attributionSource: 'demo', skipPermCheck: true }
     );
