@@ -31,14 +31,14 @@ If your rate limit rule is changed or off, the demo says that `release-bot` was 
 
 ## Setup
 1. Install Pit Wall from this link: **[INSTALL LINK: TO BE ADDED]**. You need to be a Jira site admin.
-2. *(Optional)* Add the `pitwall-agent-gate` validator to your workflow's `Done` transition. It blocks registered agents that have no recent approval.
+2. *(Optional)* Add the `pitwall-agent-gate` validator to your workflow's `Done` transition. It blocks registered agents that have no recent approval, and blocks those that are over limit or suspended even if they have one.
 3. *(Optional, Rovo and MCP)* Enable Rovo on the site, then enable the Pit Wall tools under **Atlassian Administration -> Apps -> Sites -> Connected apps -> Pit Wall -> Tools**, and connect a client:
    ```bash
    claude mcp add --transport http pitwall https://mcp.atlassian.com/forge/9c621f11-169a-4b80-bf7d-c70b8c90c297
    ```
 
 ## Limits
-- **Only edits by app accounts and registered agents are detected.** An assistant that writes as a user looks like that user. Pit Wall cannot tell those edits from the person's own, and never flags, blocks or undoes a person's edits.
+- **Only edits by app accounts and registered agents are detected.** An assistant that writes as a user looks like that user. Pit Wall cannot tell those edits from the person's own, and never flags, blocks or undoes a person's edits, unless that account is registered as an agent.
 - **Agent names in Pit Lane are self-declared**, unless an admin binds the name to one Atlassian account in Stewards' Room. A rate-limit breach under an unbound name is denied, but does not mark the agent Over limit.
 - **Two app accounts can have the same display name.** Each then gets its own row, with the end of its account id, and is rewound and suspended separately. Pit Wall refuses to rewind, suspend or restore by the shared name alone.
 - **Direct edits are caught after they land.** Jira has no hook that runs before them, and its events can arrive minutes late.
