@@ -1,0 +1,232 @@
+import React, { useEffect, useState } from 'react';
+import { Box, Stack, Inline, Text } from '@atlaskit/primitives';
+import Heading from '@atlaskit/heading';
+import Tabs, { Tab, TabList, TabPanel } from '@atlaskit/tabs';
+import Button, { ButtonGroup } from '@atlaskit/button';
+import Lozenge from '@atlaskit/lozenge';
+import Modal, { ModalBody, ModalFooter, ModalHeader, ModalTitle } from '@atlaskit/modal-dialog';
+import { token } from '@atlaskit/tokens';
+import { FlagBadge } from './FlagBadge';
+
+function formatClock(ts) {
+  if (!ts) return '-';
+  return new Date(Number(ts)).toISOString().slice(11, 19);
+}
+
+export function ReviewQueue({ queue = { held: [], violations: [], resolved: [] }, onDecide, onRevert }) {
+  const [tabIndex, setTabIndex] = useState(0);
+  const [selectedIdx, setSelectedIdx] = useState(0);
+  const [confirmEvent, setConfirmEvent] = useState(null);
+  const [busy, setBusy] = useState(false);
+
+  const activeList =
+    tabIndex === 0 ? queue.held : tabIndex === 1 ? queue.violations : queue.resolved;
+
+  useEffect(() => {
+    setSelectedIdx(0);
+  }, [tabIndex]);
+
+  useEffect(() => {
+    const onKey = (e) => {
+      if (e.target && ['INPUT', 'TEXTAREA', 'SELECT'].includes(e.target.tagName)) return;
+      if (e.key === 'j' || e.key === 'J') {
+        setSelectedIdx((i) => Math.min(i + 1, Math.max(0, activeList.length - 1)));
+      } else if (e.key === 'k' || e.key === 'K') {
+        setSelectedIdx((i) => Math.max(0, i - 1));
+      } else if ((e.key === 'a' || e.key === 'A') && tabIndex === 0 && activeList[selectedIdx]) {
+        onDecide(activeList[selectedIdx].id, 'approve');
+      } else if ((e.key === 'd' || e.key === 'D') && tabIndex === 0 && activeList[selectedIdx]) {
+        onDecide(activeList[selectedIdx].id, 'deny');
+      } else if ((e.key === 'r' || e.key === 'R') && tabIndex === 1 && activeList[selectedIdx]) {
+        setConfirmEvent(activeList[selectedIdx]);
+      } else if (e.key === 'Escape') {
+        setConfirmEvent(null);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [activeList, selectedIdx, tabIndex, onDecide]);
+
+  const confirmRevert = async () => {
+    if (!confirmEvent) return;
+    setBusy(true);
+    try {
+      await onRevert(confirmEvent);
+      setConfirmEvent(null);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <Box
+      padding="space.150"
+      style={{
+        backgroundColor: token('elevation.surface'),
+        border: `1px solid ${token('color.border')}`,
+        borderRadius: token('border.radius', '4px'),
+      }}
+    >
+      <Stack space="space.100">
+        <Inline spread="space-between" alignBlock="center" shouldWrap>
+          <Heading size="small">Review Queue</Heading>
+          <Inline space="space.100" alignBlock="center">
+            <Text size="small" color="color.text.subtle">
+              <span className="pw-kbd">J</span>/<span className="pw-kbd">K</span> select ·{' '}
+              <span className="pw-kbd">A</span> approve · <span className="pw-kbd">D</span> deny ·{' '}
+              <span className="pw-kbd">R</span> revert
+            </Text>
+          </Inline>
+        </Inline>
+
+        <Tabs id="review-queue-tabs" selected={tabIndex} onChange={setTabIndex}>
+          <TabList>
+            <Tab>Held ({queue.held.length})</Tab>
+            <Tab>Violations ({queue.violations.length})</Tab>
+            <Tab>Resolved ({queue.resolved.length})</Tab>
+          </TabList>
+
+          <TabPanel>
+            <Box paddingBlockStart="space.100" style={{ width: '100%' }}>
+              {queue.held.length === 0 ? (
+                <Text color="color.text.subtle">No Pit Lane holds waiting for review.</Text>
+              ) : (
+                <Stack space="space.075">
+                  {queue.held.map((item, idx) => (
+                    <Box
+                      key={item.id}
+                      padding="space.100"
+                      style={{
+                        border: `1px solid ${token('color.border')}`,
+                        backgroundColor:
+                          idx === selectedIdx ? token('color.background.selected') : token('elevation.surface'),
+                      }}
+                    >
+                      <Inline spread="space-between" alignBlock="center" shouldWrap>
+                        <Stack space="space.050">
+                          <Inline space="space.100" alignBlock="center">
+                            <FlagBadge flag={item.verdict || 'YELLOW'} />
+                            <Text className="pw-tabular" weight="bold">{item.proposal?.issueKey}</Text>
+                            <Text weight="medium">{item.proposal?.field}</Text>
+                            <span className="pw-diff-from pw-tabular">
+                              {item.proposal?.fromStr ?? item.proposal?.fromVal ?? '(empty)'}
+                            </span>
+                            <Text>-&gt;</Text>
+                            <span className="pw-diff-to pw-tabular">{String(item.proposal?.newValue)}</span>
+                          </Inline>
+                          <Text size="small" color="color.text.subtle">
+                            {item.proposal?.agentName} · "{item.proposal?.reason}" · {formatClock(item.createdAt)}
+                          </Text>
+                        </Stack>
+                        <ButtonGroup>
+                          <Button className="pw-row-btn" appearance="primary" onClick={() => onDecide(item.id, 'approve')}>
+                            Approve
+                          </Button>
+                          <Button className="pw-row-btn" appearance="subtle" onClick={() => onDecide(item.id, 'deny')}>
+                            Deny
+                          </Button>
+                        </ButtonGroup>
+                      </Inline>
+                    </Box>
+                  ))}
+                </Stack>
+              )}
+            </Box>
+          </TabPanel>
+
+          <TabPanel>
+            <Box paddingBlockStart="space.100" style={{ width: '100%' }}>
+              {queue.violations.length === 0 ? (
+                <Text color="color.text.subtle">No open Track Watch violations.</Text>
+              ) : (
+                <Stack space="space.075">
+                  {queue.violations.map((ev, idx) => (
+                    <Box
+                      key={ev.id}
+                      padding="space.100"
+                      style={{
+                        border: `1px solid ${token('color.border')}`,
+                        backgroundColor:
+                          idx === selectedIdx ? token('color.background.selected') : token('elevation.surface'),
+                      }}
+                    >
+                      <Inline spread="space-between" alignBlock="center" shouldWrap>
+                        <Stack space="space.050">
+                          <Inline space="space.100" alignBlock="center">
+                            <FlagBadge flag={ev.verdict} />
+                            <Text className="pw-tabular" weight="bold">{ev.issue_key}</Text>
+                            <Text weight="medium">{ev.field_id}</Text>
+                            <span className="pw-diff-from pw-tabular">
+                              {ev.from_str ?? ev.from_val ?? '(empty)'}
+                            </span>
+                            <Text>-&gt;</Text>
+                            <span className="pw-diff-to pw-tabular">{ev.to_str ?? ev.to_val ?? '(empty)'}</span>
+                          </Inline>
+                          <Text size="small" color="color.text.subtle">
+                            {ev.agent_name || ev.actor_id} · {formatClock(ev.ts)}
+                          </Text>
+                        </Stack>
+                        <Button className="pw-row-btn" appearance="warning" onClick={() => setConfirmEvent(ev)}>
+                          Revert
+                        </Button>
+                      </Inline>
+                    </Box>
+                  ))}
+                </Stack>
+              )}
+            </Box>
+          </TabPanel>
+
+          <TabPanel>
+            <Box paddingBlockStart="space.100" style={{ width: '100%' }}>
+              {queue.resolved.length === 0 ? (
+                <Text color="color.text.subtle">No resolved items yet.</Text>
+              ) : (
+                <Stack space="space.075">
+                  {queue.resolved.slice(0, 20).map((r) => (
+                    <Inline key={r.id} space="space.100" alignBlock="center">
+                      <Lozenge appearance={r.status === 'denied' ? 'removed' : 'success'}>
+                        {r.status || 'reverted'}
+                      </Lozenge>
+                      <Text className="pw-tabular" weight="semibold">{r.proposal?.issueKey || r.issue_key}</Text>
+                      <Text>{r.proposal?.field || r.field_id}</Text>
+                      <Text color="color.text.subtle">{r.proposal?.agentName || r.agent_name}</Text>
+                      <Text size="small" color="color.text.subtle" className="pw-tabular">
+                        {formatClock(r.decidedAt || r.reverted_at || r.ts)}
+                      </Text>
+                    </Inline>
+                  ))}
+                </Stack>
+              )}
+            </Box>
+          </TabPanel>
+        </Tabs>
+      </Stack>
+
+      {confirmEvent && (
+        <Modal onClose={() => setConfirmEvent(null)}>
+          <ModalHeader>
+            <ModalTitle>Revert agent change on {confirmEvent.issue_key}?</ModalTitle>
+          </ModalHeader>
+          <ModalBody>
+            <Stack space="space.100">
+              <Text>Field: <strong>{confirmEvent.field_id}</strong></Text>
+              <Text className="pw-tabular">
+                Restore: {confirmEvent.to_str ?? confirmEvent.to_val ?? '(empty)'} to {confirmEvent.from_str ?? confirmEvent.from_val ?? '(empty)'}
+              </Text>
+              <Text color="color.text.subtle">
+                Pit Wall checks that no human edited this field since the agent write.
+              </Text>
+            </Stack>
+          </ModalBody>
+          <ModalFooter>
+            <Button appearance="subtle" onClick={() => setConfirmEvent(null)}>Cancel</Button>
+            <Button appearance="warning" isDisabled={busy} onClick={confirmRevert}>
+              {busy ? 'Reverting...' : 'Confirm revert'}
+            </Button>
+          </ModalFooter>
+        </Modal>
+      )}
+    </Box>
+  );
+}

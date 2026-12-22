@@ -1,0 +1,164 @@
+import React, { useEffect, useState } from 'react';
+import ForgeReconciler, {
+  Text,
+  Stack,
+  Inline,
+  Lozenge,
+  Button,
+  SectionMessage,
+  Spinner,
+  useProductContext,
+} from '@forge/react';
+import { invoke } from '@forge/bridge';
+
+const VERDICT_APPEARANCE = {
+  GREEN: 'success',
+  YELLOW: 'moved',
+  RED: 'removed',
+  BLACK: 'default',
+};
+
+function formatAgo(ts) {
+  if (!ts) return '';
+  const sec = Math.max(0, Math.floor((Date.now() - Number(ts)) / 1000));
+  if (sec < 60) return `${sec}s ago`;
+  const min = Math.floor(sec / 60);
+  if (min < 60) return `${min}m ago`;
+  return `${Math.floor(min / 60)}h ago`;
+}
+
+const IssuePanel = () => {
+  const ctx = useProductContext();
+  const issueKey = ctx?.extension?.issue?.key;
+  const [events, setEvents] = useState(null);
+  const [holds, setHolds] = useState([]);
+  const [error, setError] = useState(null);
+  const [busyId, setBusyId] = useState(null);
+  const [showAll, setShowAll] = useState(false);
+
+  const load = async () => {
+    if (!issueKey) return;
+    try {
+      const [fRes, qRes] = await Promise.all([
+        invoke('getFeed', { issueKey, limit: 20 }),
+        invoke('getQueue'),
+      ]);
+      setEvents(fRes?.events || []);
+      setHolds((qRes?.held || []).filter((h) => h?.proposal?.issueKey === issueKey));
+      setError(null);
+    } catch (err) {
+      setEvents([]);
+      setError(err?.message || 'Could not load Pit Wall telemetry.');
+    }
+  };
+
+  useEffect(() => {
+    load();
+  }, [issueKey]);
+
+  const handleRevert = async (eventId) => {
+    setBusyId(eventId);
+    try {
+      await invoke('revert', { eventId });
+      await load();
+    } catch (err) {
+      setError(err?.message || 'Revert failed.');
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleDecide = async (approvalId, decision) => {
+    setBusyId(approvalId);
+    try {
+      await invoke('decide', { approvalId, decision });
+      await load();
+    } catch (err) {
+      setError(err?.message || 'Approval action failed.');
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  if (events === null && !error) {
+    return (
+      <Inline space="space.100" alignBlock="center">
+        <Spinner size="small" />
+        <Text>Loading Pit Wall telemetry...</Text>
+      </Inline>
+    );
+  }
+
+  const list = showAll ? (events || []) : (events || []).slice(0, 5);
+
+  return (
+    <Stack space="space.150">
+      <Text weight="bold">Pit Wall · {(events || []).length} agent change(s)</Text>
+      {error && (
+        <SectionMessage appearance="error">
+          <Text>{error}</Text>
+        </SectionMessage>
+      )}
+
+      {holds.map((h) => (
+        <SectionMessage key={h.id} appearance="warning" title={`Pit Lane Hold: ${h.proposal?.field}`}>
+          <Stack space="space.075">
+            <Text>
+              {h.proposal?.agentName} requests {h.proposal?.fromStr ?? '(empty)'} to {String(h.proposal?.newValue)} ("{h.proposal?.reason}")
+            </Text>
+            <Inline space="space.100">
+              <Button appearance="primary" spacing="compact" isDisabled={busyId === h.id} onClick={() => handleDecide(h.id, 'approve')}>
+                Approve
+              </Button>
+              <Button appearance="subtle" spacing="compact" isDisabled={busyId === h.id} onClick={() => handleDecide(h.id, 'deny')}>
+                Deny
+              </Button>
+            </Inline>
+          </Stack>
+        </SectionMessage>
+      ))}
+
+      {(events || []).length === 0 ? (
+        <Text>Track is clear. No agent changes recorded on {issueKey}.</Text>
+      ) : (
+        list.map((ev) => (
+          <Inline key={ev.id} space="space.100" spread="space-between" alignBlock="center">
+            <Stack space="space.025">
+              <Inline space="space.075" alignBlock="center">
+                <Lozenge appearance={VERDICT_APPEARANCE[ev.verdict] || 'default'}>{ev.verdict}</Lozenge>
+                <Lozenge appearance={ev.lane === 'pitlane' ? 'inprogress' : 'default'}>
+                  {ev.lane === 'pitlane' ? 'PIT' : 'TRK'}
+                </Lozenge>
+                <Text weight="medium">{ev.agent_name || ev.actor_id}</Text>
+                <Text>{ev.field_id}</Text>
+                <Text>{formatAgo(ev.ts)}</Text>
+                {Boolean(ev.reverted) && <Lozenge appearance="success">Reverted</Lozenge>}
+              </Inline>
+              <Text>
+                {ev.from_str ?? ev.from_val ?? '(empty)'} to {ev.to_str ?? ev.to_val ?? '(empty)'}
+              </Text>
+            </Stack>
+            {!ev.reverted && ev.verdict !== 'GREEN' && (
+              <Button
+                appearance="subtle"
+                spacing="compact"
+                isDisabled={busyId === ev.id}
+                onClick={() => handleRevert(ev.id)}
+              >
+                {busyId === ev.id ? 'Reverting...' : 'Revert'}
+              </Button>
+            )}
+          </Inline>
+        ))
+      )}
+
+      {(events || []).length > 5 && (
+        <Button appearance="subtle" spacing="compact" onClick={() => setShowAll((v) => !v)}>
+          {showAll ? 'Show fewer' : `Show all ${(events || []).length} changes`}
+        </Button>
+      )}
+    </Stack>
+  );
+};
+
+ForgeReconciler.render(<IssuePanel />);

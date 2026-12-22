@@ -1,0 +1,254 @@
+import ResolverPkg from '@forge/resolver';
+import {
+  kv,
+  getPolicies,
+  savePolicies,
+  getAllFlags,
+  getRegistryMap,
+  getSettings,
+  saveSettings,
+} from '../store/kv.js';
+import { listEvents, towerStats, getEventById, markReverted } from '../store/sql.js';
+import { jiraClient } from '../jira/client.js';
+import { publishFeedEvent } from '../realtime/publish.js';
+import { executeRevert } from '../revert/revert.js';
+import {
+  decideApproval,
+  blackFlag as doBlackFlag,
+  restoreAgent,
+  listAllApprovals,
+} from '../pitlane/governedUpdate.js';
+import { generateStewardReport } from '../llm/stewardReport.js';
+import { runDemoScene } from '../demo/seed.js';
+
+const Resolver = ResolverPkg?.default || ResolverPkg;
+const resolver = new Resolver();
+
+function buildSectors(events, agentKey, policies = []) {
+  const mine = events.filter((e) => (e.agent_name || e.actor_id) === agentKey);
+  const byType = (t) => new Set(policies.filter((p) => p.type === t).map((p) => p.id));
+  const scopeIds = byType('project_scope');
+  const fieldIds = new Set([...byType('field_guard'), ...byType('transition_guard'), ...byType('bulk_delete_guard')]);
+  const rateIds = byType('rate_limit');
+
+  const hit = (set) =>
+    mine.some((e) => {
+      try {
+        const ids = JSON.parse(e.policy_ids || '[]');
+        return ids.some((id) => set.has(id));
+      } catch {
+        return false;
+      }
+    });
+
+  return {
+    s1: hit(scopeIds) ? 'RED' : 'GREEN',
+    s2: hit(fieldIds) ? 'YELLOW' : 'GREEN',
+    s3: hit(rateIds) ? 'RED' : 'GREEN',
+  };
+}
+
+resolver.define('getTower', async ({ payload }) => {
+  const sinceMinutes = Math.min(Math.max(Number(payload?.sinceMinutes) || 1440, 1), 10080);
+  const [stats, flags, registry, events, settings, policies] = await Promise.all([
+    towerStats(sinceMinutes),
+    getAllFlags(),
+    getRegistryMap(),
+    listEvents({ sinceMinutes, limit: 50 }),
+    getSettings(),
+    getPolicies(),
+  ]);
+
+  const rows = stats.map((s) => {
+    const key = s.agent_key;
+    const reg = registry[key] || registry[s.actor_id] || {};
+    const flag = flags[key] || flags[s.actor_id] || { state: 'GREEN' };
+    const latest = events.find((e) => (e.agent_name || e.actor_id) === key);
+    return {
+      agentKey: key,
+      displayName: reg.displayName || key,
+      teamColor: reg.teamColor || '#0052CC',
+      trust: reg.trust || 'rookie',
+      flag: settings.blackFlagAll ? 'BLACK' : (flag.state || 'GREEN'),
+      flagReason: flag.reason || null,
+      changes: Number(s.total_changes || 0),
+      violations: Number(s.violations || 0),
+      lastTs: Number(s.last_ts || 0),
+      lastAction: latest ? `${latest.issue_key} ${latest.field_id}` : 'No activity',
+      sectors: buildSectors(events, key, policies),
+    };
+  });
+
+  return { rows, blackFlagAll: settings.blackFlagAll };
+});
+
+resolver.define('getFeed', async ({ payload }) => {
+  const limit = Math.min(Math.max(Number(payload?.limit) || 50, 1), 50);
+  const events = await listEvents({
+    sinceMinutes: payload?.sinceMinutes || 1440,
+    issueKey: payload?.issueKey || null,
+    projectKey: payload?.projectKey || null,
+    lane: payload?.lane || null,
+    verdict: payload?.verdict || null,
+    agent: payload?.agent || null,
+    limit,
+  });
+  return { events };
+});
+
+resolver.define('exportAudit', async ({ payload }) => {
+  const events = await listEvents({
+    sinceMinutes: payload?.sinceMinutes || 10080,
+    agent: payload?.agent || null,
+    verdict: payload?.verdict || null,
+    limit: 500,
+    maxLimit: 500,
+  });
+  return { events };
+});
+
+resolver.define('getQueue', async () => {
+  const [approvals, events] = await Promise.all([
+    listAllApprovals(),
+    listEvents({ sinceMinutes: 1440, limit: 50 }),
+  ]);
+  const held = approvals.filter((a) => a.status === 'pending');
+  const violations = events.filter(
+    (e) => ['YELLOW', 'RED', 'BLACK'].includes(e.verdict) && !e.reverted && e.lane === 'trackwatch'
+  );
+  const resolved = [
+    ...approvals.filter((a) => a.status !== 'pending'),
+    ...events.filter((e) => e.reverted),
+  ].slice(0, 50);
+
+  return { held, violations, resolved };
+});
+
+resolver.define('decide', async ({ payload, context }) => {
+  return decideApproval(
+    { approvalId: payload?.approvalId, decision: payload?.decision },
+    { accountId: context?.accountId }
+  );
+});
+
+resolver.define('revert', async ({ payload, context }) => {
+  const eventId = payload?.eventId;
+  const row = await getEventById(eventId);
+  if (!row) throw new Error('Event not found');
+  const canEdit = await jiraClient.checkPermission('EDIT_ISSUES', row.issue_key);
+  if (!canEdit) {
+    throw new Error(`You need Edit permission on ${row.issue_key} to revert this. Ask a project admin.`);
+  }
+  return executeRevert(eventId, context?.accountId || 'human', {
+    kv,
+    sql: { getEventById, markReverted },
+    jira: jiraClient,
+    publish: publishFeedEvent,
+  });
+});
+
+resolver.define('blackFlag', async ({ payload, context }) => {
+  return doBlackFlag({ agentName: payload?.agentName, reason: payload?.reason }, { accountId: context?.accountId });
+});
+
+resolver.define('restore', async ({ payload, context }) => {
+  return restoreAgent({ agentName: payload?.agentName }, { accountId: context?.accountId });
+});
+
+resolver.define('blackFlagAll', async ({ payload }) => {
+  const isAdmin = await jiraClient.checkPermission('ADMINISTER');
+  if (!isAdmin) throw new Error('Jira Administrator permission required.');
+  const next = await saveSettings({ blackFlagAll: Boolean(payload?.enabled) });
+  await publishFeedEvent({ type: 'black_flag_all', enabled: next.blackFlagAll });
+  return { blackFlagAll: next.blackFlagAll };
+});
+
+resolver.define('getSettings', async () => {
+  return getSettings();
+});
+
+resolver.define('saveSettings', async ({ payload }) => {
+  const isAdmin = await jiraClient.checkPermission('ADMINISTER');
+  if (!isAdmin) throw new Error('Jira Administrator permission required.');
+  return saveSettings({
+    ...(payload?.enableSessionsSignal !== undefined ? { enableSessionsSignal: Boolean(payload.enableSessionsSignal) } : {}),
+    ...(payload?.logHumans !== undefined ? { logHumans: Boolean(payload.logHumans) } : {}),
+    ...(payload?.blackFlagAll !== undefined ? { blackFlagAll: Boolean(payload.blackFlagAll) } : {}),
+  });
+});
+
+resolver.define('getAgent', async ({ payload }) => {
+  const agentKey = payload?.agentKey;
+  const [events, flag, registry] = await Promise.all([
+    listEvents({ agent: agentKey, sinceMinutes: 1440, limit: 20 }),
+    kv.get(`flag:${agentKey}`),
+    kv.get(`registry:${agentKey}`),
+  ]);
+  return { agentKey, flag: flag || { state: 'GREEN' }, registry: registry || null, events };
+});
+
+resolver.define('stewardReport', async ({ payload }) => {
+  return generateStewardReport({ agentName: payload?.agentKey || null, sinceMinutes: 1440 });
+});
+
+resolver.define('getPolicies', async () => {
+  return { policies: await getPolicies() };
+});
+
+resolver.define('savePolicy', async ({ payload }) => {
+  const isAdmin = await jiraClient.checkPermission('ADMINISTER');
+  if (!isAdmin) throw new Error('Jira Administrator permission required.');
+  if (!payload?.id) throw new Error('Policy id required');
+  const policies = await getPolicies();
+  const updated = policies.map((p) => (p.id === payload.id ? { ...p, ...payload } : p));
+  if (!policies.some((p) => p.id === payload.id)) {
+    updated.push(payload);
+  }
+  return { policies: await savePolicies(updated) };
+});
+
+resolver.define('deletePolicy', async ({ payload }) => {
+  const isAdmin = await jiraClient.checkPermission('ADMINISTER');
+  if (!isAdmin) throw new Error('Jira Administrator permission required.');
+  const policies = await getPolicies();
+  const filtered = policies.filter((p) => p.id !== payload?.id);
+  return { policies: await savePolicies(filtered) };
+});
+
+resolver.define('getRegistry', async () => {
+  return { registry: await getRegistryMap() };
+});
+
+resolver.define('saveRegistry', async ({ payload }) => {
+  const isAdmin = await jiraClient.checkPermission('ADMINISTER');
+  if (!isAdmin) throw new Error('Jira Administrator permission required.');
+  if (!payload?.agentKey) throw new Error('agentKey required');
+  await kv.set(`registry:${payload.agentKey}`, {
+    displayName: payload.displayName || payload.agentKey,
+    teamColor: payload.teamColor || '#0052CC',
+    trust: payload.trust || 'rookie',
+    kind: payload.kind || 'app',
+  });
+  return { registry: await getRegistryMap() };
+});
+
+resolver.define('deleteRegistry', async ({ payload }) => {
+  const isAdmin = await jiraClient.checkPermission('ADMINISTER');
+  if (!isAdmin) throw new Error('Jira Administrator permission required.');
+  if (!payload?.agentKey) throw new Error('agentKey required');
+  await kv.del(`registry:${payload.agentKey}`);
+  return { registry: await getRegistryMap() };
+});
+
+resolver.define('runDemo', async ({ payload, context }) => {
+  const isAdmin = await jiraClient.checkPermission('ADMINISTER');
+  if (!isAdmin) throw new Error('Only Jira Administrators can run the demo race.');
+  return runDemoScene(payload?.scene || 'all', { accountId: context?.accountId });
+});
+
+resolver.define('getPermissions', async () => {
+  const isAdmin = await jiraClient.checkPermission('ADMINISTER');
+  return { isAdmin };
+});
+
+export const resolverHandler = resolver.getDefinitions();

@@ -1,0 +1,312 @@
+app:
+  id: ari:cloud:ecosystem::app/9c621f11-169a-4b80-bf7d-c70b8c90c297
+  runtime:
+    name: nodejs24.x
+    memoryMB: 256
+    architecture: arm64
+  rovo:
+    tag: pitwall
+    description: Race control for AI agents in Jira - audit, policy, revert, approvals
+    keywords:
+      - agent-audit
+      - governance
+
+modules:
+  trigger:
+    - key: pitwall-issue-events
+      function: onIssueEvent
+      events:
+        - avi:jira:created:issue
+        - avi:jira:updated:issue
+        - avi:jira:deleted:issue
+        - avi:jira:commented:issue
+    - key: pitwall-installed
+      function: onInstalled
+      events:
+        - avi:forge:installed:app
+  consumer:
+    - key: revert-consumer
+      queue: pitwall-revert
+      function: revertConsumer
+  jira:globalPage:
+    - key: race-control
+      title: Race Control
+      icon: resource:icons;flag.svg
+      resource: race-control
+      resolver:
+        function: resolver
+  jira:issuePanel:
+    - key: agent-telemetry
+      title: Pit Wall
+      icon: resource:icons;flag.svg
+      resource: issue-panel
+      render: native
+      resolver:
+        function: resolver
+  jira:adminPage:
+    - key: stewards-room
+      title: Stewards' Room
+      icon: resource:icons;flag.svg
+      resource: admin-page
+      render: native
+      resolver:
+        function: resolver
+  jira:workflowValidator:
+    - key: pitwall-agent-gate
+      name: Pit Wall - agents need human approval
+      description: Blocks registered or black-flagged AI agents from this transition.
+      function: agentGate
+      projectTypes:
+        - company-managed
+        - team-managed
+  rovo:agent:
+    - key: race-engineer
+      name: Race Engineer
+      description: Explains what AI agents did in Jira, flags risky changes, and
+        reverts on request.
+      prompt: resource:prompts;race-engineer.txt
+      conversationStarters:
+        - What did agents change in the last hour?
+        - Anything waiting for my approval?
+        - Black-flag release-bot.
+        - Write the steward's report for today.
+      actions:
+        - query-agent-activity
+        - preflight-policy
+        - governed-update
+        - list-pending-approvals
+        - revert-change
+        - black-flag-agent
+        - explain-incident
+      skills:
+        - incident-review
+  action:
+    - key: query-agent-activity
+      name: Query agent activity
+      function: aQueryActivity
+      actionVerb: GET
+      description: Returns up to 50 logged AI-agent Jira changes from Pit Wall SQL,
+        filtered by sinceMinutes, agent, issueKey, or verdict (GREEN, YELLOW,
+        RED, BLACK). Read-only.
+      inputs:
+        sinceMinutes:
+          title: Since minutes
+          type: integer
+          required: false
+          description: Look-back window in minutes (integer, e.g. 60).
+        agent:
+          title: Agent
+          type: string
+          required: false
+          description: Agent display name or key to filter by.
+        issueKey:
+          title: Issue key
+          type: string
+          required: false
+          description: Jira issue key matching ^[A-Z][A-Z0-9_]+-\d+$ (e.g. SCRUM-12).
+        verdict:
+          title: Verdict
+          type: string
+          required: false
+          description: Filter by verdict GREEN, YELLOW, RED, or BLACK.
+    - key: preflight-policy
+      name: Policy preflight
+      function: aPreflight
+      actionVerb: GET
+      description: Dry-run Pit Wall policy check before calling governed-update.
+        Returns {verdict, reasons, wouldHold} without writing to Jira.
+        Unregistered agentName always returns YELLOW (wouldHold=true).
+      inputs:
+        agentName:
+          title: Agent name
+          type: string
+          required: true
+          description: Caller agent identifier.
+        issueKey:
+          title: Issue key
+          type: string
+          required: true
+          description: Jira issue key matching ^[A-Z][A-Z0-9_]+-\d+$.
+        field:
+          title: Field
+          type: string
+          required: true
+          description: Allowed field id only summary, priority, assignee, labels, duedate,
+            fixVersions, or status.
+        newValue:
+          title: New value
+          type: string
+          required: false
+          description: Proposed new value to evaluate.
+    - key: governed-update
+      name: Governed update
+      function: aGovernedUpdate
+      actionVerb: UPDATE
+      description: Policy-checked Jira write via Pit Lane. Returns APPLIED,
+        HELD_FOR_APPROVAL:<id>, or DENIED:<reason>. Unregistered agents are
+        always HELD. Approvals happen only in Race Control.
+      inputs:
+        agentName:
+          title: Agent name
+          type: string
+          required: true
+          description: Caller agent identifier.
+        issueKey:
+          title: Issue key
+          type: string
+          required: true
+          description: Jira issue key matching ^[A-Z][A-Z0-9_]+-\d+$.
+        field:
+          title: Field
+          type: string
+          required: true
+          description: Allowed field id only summary, priority, assignee, labels, duedate,
+            fixVersions, or status.
+        newValue:
+          title: New value
+          type: string
+          required: true
+          description: New field value.
+        reason:
+          title: Reason
+          type: string
+          required: true
+          description: Short justification for the change, shown to human reviewers.
+    - key: list-pending-approvals
+      name: List pending approvals
+      function: aListApprovals
+      actionVerb: GET
+      description: Returns up to 50 pending Pit Lane approval holds waiting for human
+        review in Race Control. Read-only; no agent tool can approve or deny
+        holds.
+    - key: revert-change
+      name: Revert change
+      function: aRevertChange
+      actionVerb: UPDATE
+      description: Reverts a logged agent change by eventId or latest flagged change
+        on issueKey, checking EDIT_ISSUES permission and stale state. Never
+        overwrites a later human edit.
+      inputs:
+        eventId:
+          title: Event ID
+          type: string
+          required: false
+          description: UUID of the logged agent event to revert.
+        issueKey:
+          title: Issue key
+          type: string
+          required: false
+          description: Jira issue key (reverts latest non-reverted flagged agent change if
+            eventId omitted).
+    - key: black-flag-agent
+      name: Black-flag agent
+      function: aBlackFlag
+      actionVerb: UPDATE
+      description: Suspends an agent (BLACK flag) so Pit Lane writes are denied, Track
+        Watch changes are auto-reverted, and transitions are blocked. Requires
+        Jira ADMINISTER permission.
+      inputs:
+        agentName:
+          title: Agent name
+          type: string
+          required: true
+          description: Agent name or key to suspend.
+        reason:
+          title: Reason
+          type: string
+          required: true
+          description: Reason for suspension.
+    - key: explain-incident
+      name: Explain incident
+      function: aExplainIncident
+      actionVerb: GET
+      description: Generates a Steward's Decision report (markdown) summarizing up to
+        50 recent agent events with issue keys, times, and recommended action.
+        Read-only.
+      inputs:
+        agentName:
+          title: Agent name
+          type: string
+          required: false
+          description: Optional agent filter.
+        sinceMinutes:
+          title: Since minutes
+          type: integer
+          required: false
+          description: Look-back window in minutes (default 60).
+  rovo:skill:
+    - key: incident-review
+      source:
+        dir: skills/incident-review
+      dependencies:
+        tools:
+          - query-agent-activity
+          - preflight-policy
+          - explain-incident
+          - revert-change
+          - black-flag-agent
+          - list-pending-approvals
+  rovo:mcp:
+    - key: pitwall-mcp
+      name: Pit Wall
+      tools:
+        - query-agent-activity
+        - preflight-policy
+        - governed-update
+        - list-pending-approvals
+        - explain-incident
+  sql:
+    - key: main
+      engine: mysql
+  llm:
+    - key: llm-app
+      model:
+        - claude
+  function:
+    - key: onIssueEvent
+      handler: index.onIssueEvent
+    - key: onInstalled
+      handler: index.onInstalled
+    - key: revertConsumer
+      handler: index.revertConsumer
+      timeoutSeconds: 900
+    - key: resolver
+      handler: index.resolver
+    - key: agentGate
+      handler: index.agentGate
+    - key: aQueryActivity
+      handler: index.aQueryActivity
+    - key: aPreflight
+      handler: index.aPreflight
+    - key: aGovernedUpdate
+      handler: index.aGovernedUpdate
+    - key: aListApprovals
+      handler: index.aListApprovals
+    - key: aRevertChange
+      handler: index.aRevertChange
+    - key: aBlackFlag
+      handler: index.aBlackFlag
+    - key: aExplainIncident
+      handler: index.aExplainIncident
+
+resources:
+  - key: race-control
+    path: static/race-control/dist
+  - key: issue-panel
+    path: src/frontend/issuePanel.jsx
+  - key: admin-page
+    path: src/frontend/adminPage.jsx
+  - key: prompts
+    path: prompts
+  - key: icons
+    path: static/icons
+
+permissions:
+  scopes:
+    - read:jira-work
+    - write:jira-work
+    - read:jira-user
+    - storage:app
+  content:
+    styles:
+      - unsafe-inline

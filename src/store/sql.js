@@ -1,0 +1,198 @@
+import { sql, migrationRunner } from '@forge/sql';
+
+const CREATE_AGENT_EVENTS = `CREATE TABLE IF NOT EXISTS agent_events (
+  id VARCHAR(36) PRIMARY KEY,
+  ts BIGINT NOT NULL,
+  actor_id VARCHAR(128) NOT NULL,
+  actor_kind VARCHAR(32) NOT NULL,
+  agent_name VARCHAR(255),
+  on_behalf_of VARCHAR(128),
+  attribution_source VARCHAR(32),
+  lane VARCHAR(16) NOT NULL,
+  issue_key VARCHAR(64) NOT NULL,
+  project_key VARCHAR(32) NOT NULL,
+  event_type VARCHAR(64) NOT NULL,
+  field_id VARCHAR(128),
+  changelog_id VARCHAR(64),
+  from_val TEXT,
+  to_val TEXT,
+  from_str TEXT,
+  to_str TEXT,
+  verdict VARCHAR(16) NOT NULL,
+  policy_ids TEXT,
+  reasons TEXT,
+  reverted TINYINT DEFAULT 0,
+  reverted_by VARCHAR(128),
+  reverted_at BIGINT,
+  INDEX idx_ts (ts),
+  INDEX idx_actor_ts (actor_id, ts),
+  INDEX idx_issue_ts (issue_key, ts)
+)`;
+
+let migrated = false;
+let migratePromise = null;
+
+export async function runMigrations() {
+  await migrationRunner.enqueue('v001_agent_events', CREATE_AGENT_EVENTS).run();
+  migrated = true;
+}
+
+async function ensureMigrated() {
+  if (migrated) return;
+  if (!migratePromise) {
+    migratePromise = runMigrations().catch((err) => {
+      migratePromise = null;
+      throw err;
+    });
+  }
+  try {
+    await migratePromise;
+  } catch {
+    migrated = true;
+  }
+}
+
+export async function insertEvent(row) {
+  await ensureMigrated();
+  await sql
+    .prepare(
+      `INSERT INTO agent_events (
+        id, ts, actor_id, actor_kind, agent_name, on_behalf_of, attribution_source,
+        lane, issue_key, project_key, event_type, field_id, changelog_id,
+        from_val, to_val, from_str, to_str, verdict, policy_ids, reasons,
+        reverted, reverted_by, reverted_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    )
+    .bindParams(
+      row.id,
+      Number(row.ts),
+      row.actor_id,
+      row.actor_kind,
+      row.agent_name ?? null,
+      row.on_behalf_of ?? null,
+      row.attribution_source ?? null,
+      row.lane,
+      row.issue_key,
+      row.project_key,
+      row.event_type,
+      row.field_id ?? null,
+      row.changelog_id ?? null,
+      row.from_val ?? null,
+      row.to_val ?? null,
+      row.from_str ?? null,
+      row.to_str ?? null,
+      row.verdict,
+      JSON.stringify(row.policy_ids || []),
+      JSON.stringify(row.reasons || []),
+      row.reverted ? 1 : 0,
+      row.reverted_by ?? null,
+      row.reverted_at ?? null
+    )
+    .execute();
+}
+
+export async function listEvents({
+  sinceMinutes = 1440,
+  agent = null,
+  issueKey = null,
+  projectKey = null,
+  lane = null,
+  verdict = null,
+  limit = 50,
+  maxLimit = 50,
+} = {}) {
+  await ensureMigrated();
+  const clampedLimit = Math.min(Math.max(parseInt(limit, 10) || 50, 1), maxLimit);
+  const sinceMs = Date.now() - Math.min(Math.max(Number(sinceMinutes) || 1440, 1), 10080) * 60_000;
+
+  const clauses = ['ts >= ?'];
+  const params = [sinceMs];
+
+  if (agent) {
+    clauses.push('(agent_name = ? OR actor_id = ?)');
+    params.push(agent, agent);
+  }
+  if (issueKey) {
+    clauses.push('issue_key = ?');
+    params.push(issueKey);
+  }
+  if (projectKey) {
+    clauses.push('project_key = ?');
+    params.push(projectKey);
+  }
+  if (lane) {
+    clauses.push('lane = ?');
+    params.push(lane);
+  }
+  if (verdict) {
+    clauses.push('verdict = ?');
+    params.push(verdict);
+  }
+
+  const query = `SELECT * FROM agent_events WHERE ${clauses.join(' AND ')} ORDER BY ts DESC LIMIT ${clampedLimit}`;
+  const res = await sql.prepare(query).bindParams(...params).execute();
+  return res?.rows || [];
+}
+
+export async function getEventById(id) {
+  await ensureMigrated();
+  const res = await sql.prepare('SELECT * FROM agent_events WHERE id = ? LIMIT 1').bindParams(id).execute();
+  return res?.rows?.[0] || null;
+}
+
+export async function getLatestFlaggedEventByIssue(issueKey) {
+  await ensureMigrated();
+  const res = await sql
+    .prepare(
+      "SELECT * FROM agent_events WHERE issue_key = ? AND reverted = 0 AND verdict IN ('YELLOW','RED','BLACK') ORDER BY ts DESC LIMIT 1"
+    )
+    .bindParams(issueKey)
+    .execute();
+  return res?.rows?.[0] || null;
+}
+
+export async function countByActorSince(agentOrActorId, sinceMs) {
+  await ensureMigrated();
+  const res = await sql
+    .prepare('SELECT COUNT(*) AS cnt FROM agent_events WHERE (agent_name = ? OR actor_id = ?) AND ts >= ?')
+    .bindParams(agentOrActorId, agentOrActorId, Number(sinceMs))
+    .execute();
+  return Number(res?.rows?.[0]?.cnt || 0);
+}
+
+export async function markReverted(id, by, at) {
+  await ensureMigrated();
+  await sql
+    .prepare('UPDATE agent_events SET reverted = 1, reverted_by = ?, reverted_at = ? WHERE id = ?')
+    .bindParams(by, Number(at), id)
+    .execute();
+}
+
+export async function towerStats(sinceMinutes = 1440) {
+  await ensureMigrated();
+  const sinceMs = Date.now() - Math.min(Math.max(Number(sinceMinutes) || 1440, 1), 10080) * 60_000;
+  const res = await sql
+    .prepare(
+      `SELECT
+        COALESCE(agent_name, actor_id) AS agent_key,
+        MAX(actor_id) AS actor_id,
+        COUNT(*) AS total_changes,
+        SUM(CASE WHEN verdict IN ('YELLOW','RED','BLACK') THEN 1 ELSE 0 END) AS violations,
+        MAX(ts) AS last_ts
+      FROM agent_events
+      WHERE ts >= ?
+      GROUP BY COALESCE(agent_name, actor_id)
+      ORDER BY total_changes DESC
+      LIMIT 50`
+    )
+    .bindParams(sinceMs)
+    .execute();
+  return res?.rows || [];
+}
+
+export async function deleteDemoEvents() {
+  await ensureMigrated();
+  await sql
+    .prepare("DELETE FROM agent_events WHERE attribution_source = 'demo' OR changelog_id LIKE 'demo-%' OR id LIKE 'demo-%'")
+    .execute();
+}

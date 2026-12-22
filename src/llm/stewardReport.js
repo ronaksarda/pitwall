@@ -1,0 +1,99 @@
+import { chat, list } from '@forge/llm';
+import { listEvents } from '../store/sql.js';
+
+function buildDeterministicReport(rows, agentName) {
+  if (!rows || rows.length === 0) {
+    return [
+      "## Steward's decision",
+      `Track is clear${agentName ? ` for ${agentName}` : ''}. No agent events in the selected window.`,
+      '',
+      '## Incidents (issue key, time, rule)',
+      '- None recorded.',
+      '',
+      '## Recommended action',
+      'No action required.',
+    ].join('\n');
+  }
+
+  const flagged = rows.filter((r) => r.verdict !== 'GREEN');
+  const black = rows.filter((r) => r.verdict === 'BLACK');
+  const decision = black.length > 0
+    ? `RED FLAG: ${black.length} BLACK-flag event(s) detected. Agent suspended and changes queued for revert.`
+    : flagged.length > 0
+      ? `SAFETY CAR: ${flagged.length} flagged change(s) out of ${rows.length} total require review.`
+      : `GREEN: All ${rows.length} agent change(s) complied with policy.`;
+
+  const incidentLines = (flagged.length > 0 ? flagged : rows.slice(0, 5))
+    .slice(0, 15)
+    .map((r) => {
+      const time = new Date(Number(r.ts)).toISOString();
+      const rules = r.policy_ids || '[]';
+      return `- **${r.issue_key}** (${time}) · ${r.agent_name || r.actor_id} · ${r.field_id} · ${r.verdict} · ${rules}`;
+    });
+
+  return [
+    "## Steward's decision",
+    decision,
+    '',
+    '## Incidents (issue key, time, rule)',
+    ...incidentLines,
+    '',
+    '## Recommended action',
+    flagged.length > 0
+      ? 'Review held items in Race Control Review Queue and revert unapproved changes.'
+      : 'Continue monitoring.',
+  ].join('\n');
+}
+
+export async function generateStewardReport({ agentName = null, sinceMinutes = 60 } = {}) {
+  const rows = await listEvents({ agent: agentName, sinceMinutes, limit: 50 });
+  const fallback = buildDeterministicReport(rows, agentName);
+  if (rows.length === 0) return { report: fallback, source: 'template' };
+
+  try {
+    let model = 'claude-sonnet-5-5';
+    try {
+      const available = await list();
+      const sonnet = available?.models?.find((m) => String(m.id || m).includes('sonnet'));
+      if (sonnet) model = sonnet.id || sonnet;
+    } catch {
+      // Use default claude-sonnet-5-5
+    }
+
+    const compactRows = rows.map((r) => ({
+      id: r.id,
+      ts: new Date(Number(r.ts)).toISOString(),
+      agent: r.agent_name || r.actor_id,
+      lane: r.lane,
+      issue: r.issue_key,
+      field: r.field_id,
+      from: r.from_str ?? r.from_val,
+      to: r.to_str ?? r.to_val,
+      verdict: r.verdict,
+      reasons: r.reasons,
+      reverted: Boolean(r.reverted),
+    }));
+
+    const res = await chat({
+      model,
+      messages: [
+        {
+          role: 'system',
+          content:
+            'You are the Pit Wall Race Steward. Summarize the provided JSON Jira agent events concisely in markdown with exactly three headings: "## Steward\'s decision", "## Incidents (issue key, time, rule)", and "## Recommended action". Cite exact issue keys and ISO timestamps from the data only. Never invent events.',
+        },
+        {
+          role: 'user',
+          content: JSON.stringify(compactRows),
+        },
+      ],
+    });
+    const text = res?.choices?.[0]?.message?.content;
+    if (text && typeof text === 'string') {
+      return { report: text, source: 'forge-llm' };
+    }
+  } catch {
+    // Graceful fallback
+  }
+  return { report: fallback, source: 'template' };
+}
