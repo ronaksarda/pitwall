@@ -173,17 +173,20 @@ export default function App() {
       setRewindAgent(agentKey);
       await refresh();
     } catch (err) {
-      pushToast('Admin required', err?.message);
+      pushToast('Not suspended', err?.message);
     }
   };
+
+  // Some agents are keyed by account id
+  const nameOf = (agentKey) => tower.find((r) => r.agentKey === agentKey)?.displayName || agentKey;
 
   const handleRestore = async (agentKey) => {
     try {
       await invoke('restore', { agentName: agentKey });
-      pushToast(`Restored ${agentKey}`);
+      pushToast(`Restored ${nameOf(agentKey)}`);
       await refresh();
     } catch (err) {
-      pushToast('Admin required', err?.message);
+      pushToast('Not restored', err?.message);
     }
   };
 
@@ -249,8 +252,8 @@ export default function App() {
   };
 
   const handleRewindStarted = (res) => {
+    pushToast(`Rewinding ${nameOf(rewindAgent)}`, `Undoing ${res.count} edit(s). A receipt appears here when it is done.`);
     setRewindAgent(null);
-    pushToast(`Rewinding ${res.agentKey}`, `Undoing ${res.count} edit(s). A receipt appears here when it is done.`);
   };
 
   const handleResetDemo = async () => {
@@ -317,7 +320,7 @@ export default function App() {
 
       {showReceipt && (
         <Box paddingBlockEnd="space.200">
-          <SectionMessage appearance={receipt.keptCount ? 'warning' : 'success'} title={`${receipt.agentKey}: ${receipt.summary}`}>
+          <SectionMessage appearance={receipt.keptCount ? 'warning' : 'success'} title={`${receipt.agentName}: ${receipt.summary}`}>
             <Text>
               Rewind by {receipt.by}, {formatTime(receipt.at)}.{receipt.workItems != null && ` It covered ${receipt.workItems} work item(s) with edits from ${formatTime(receipt.firstEdit)} to ${formatTime(receipt.lastEdit)}.`}
             </Text>
@@ -439,10 +442,10 @@ export default function App() {
         </Stack>
       )}
 
-      {rewindAgent && <RewindDialog agentKey={rewindAgent} onStarted={handleRewindStarted} onClose={() => setRewindAgent(null)} />}
+      {rewindAgent && <RewindDialog agentKey={rewindAgent} agentName={nameOf(rewindAgent)} onStarted={handleRewindStarted} onClose={() => setRewindAgent(null)} />}
       {suspendAgent && (
         <SuspendDialog
-          agentKey={suspendAgent}
+          agentName={nameOf(suspendAgent)}
           isOverLimit={tower.find((r) => r.agentKey === suspendAgent)?.flag === 'OVER'}
           onConfirm={() => handleBlackFlag(suspendAgent)}
           onClose={() => setSuspendAgent(null)}

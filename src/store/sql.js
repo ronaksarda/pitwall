@@ -245,13 +245,27 @@ export async function markReverted(id, by, at) {
     .execute();
 }
 
-export async function towerStats(sinceMinutes = 1440) {
+// Name and account id of every app that edited Jira directly in the last 7 days
+export async function directActors() {
+  await ensureMigrated();
+  const { where, params } = whereEvents({ sinceMinutes: 10080, lane: 'trackwatch' });
+  const res = await sql
+    .prepare(`SELECT DISTINCT agent_name, actor_id FROM agent_events WHERE ${where} AND actor_kind <> 'human'`)
+    .bindParams(...params)
+    .execute();
+  return res?.rows || [];
+}
+
+// One row per agent name; direct edits under a name in splitNames get a row per account instead
+export async function towerStats(sinceMinutes = 1440, splitNames = []) {
   await ensureMigrated();
   const sinceMs = Date.now() - Math.min(Math.max(Number(sinceMinutes) || 1440, 1), 10080) * 60_000;
+  const split = splitNames.length > 0 ? `lane = 'trackwatch' AND agent_name IN (${splitNames.map(() => '?').join(', ')})` : '1 = 0';
   const res = await sql
     .prepare(
       `SELECT
-        COALESCE(agent_name, actor_id) AS agent_key,
+        CASE WHEN ${split} THEN actor_id ELSE COALESCE(agent_name, actor_id) END AS agent_key,
+        MAX(agent_name) AS shown_name,
         MAX(actor_id) AS actor_id,
         COUNT(*) AS total_changes,
         SUM(CASE WHEN verdict IN ('YELLOW','RED','BLACK') THEN 1 ELSE 0 END) AS violations,
@@ -260,11 +274,11 @@ export async function towerStats(sinceMinutes = 1440) {
         MAX(CASE WHEN attribution_source = 'demo' THEN 1 ELSE 0 END) AS simulated
       FROM agent_events
       WHERE ts >= ?
-      GROUP BY COALESCE(agent_name, actor_id)
+      GROUP BY agent_key
       ORDER BY total_changes DESC
       LIMIT 50`
     )
-    .bindParams(sinceMs)
+    .bindParams(...splitNames, sinceMs)
     .execute();
   return res?.rows || [];
 }

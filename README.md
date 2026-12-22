@@ -40,6 +40,7 @@ If your rate limit rule is changed or off, the demo says that `release-bot` was 
 ## Limits
 - **Only edits by app accounts and registered agents are detected.** An assistant that writes as a user looks like that user. Pit Wall cannot tell those edits from the person's own, and never flags, blocks or undoes a person's edits.
 - **Agent names in Pit Lane are self-declared**, unless an admin binds the name to one Atlassian account in Stewards' Room. A rate-limit breach under an unbound name is denied, but does not mark the agent Over limit.
+- **Two app accounts can have the same display name.** Each then gets its own row, with the end of its account id, and is rewound and suspended separately. Pit Wall refuses to rewind, suspend or restore by the shared name alone.
 - **Direct edits are caught after they land.** Jira has no hook that runs before them, and its events can arrive minutes late.
 - **Not everything can be undone.** Description edits, comments and deletions cannot, nor can a status change with no transition back, a field whose old value Jira did not report, or a change that Jira logged in several parts, which can happen with fix versions.
 - **Blocking links are read from Jira's "Blocks" link type.** It is recognised by its name, or by its two descriptions ("blocks" and "is blocked by"). If both were changed or translated, blocking links are not shown.

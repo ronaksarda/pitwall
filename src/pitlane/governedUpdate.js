@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import { evaluate, isDenied, AUTO } from '../policy/evaluate.js';
 import { kv, getPolicies, getRegistryMap, getSettings, resolveAgentKey, agentNames, getFlag } from '../store/kv.js';
 import { insertEvent, countByWindow, listEvents, setOutcome } from '../store/sql.js';
+import { agentScope } from '../store/agents.js';
 import { jiraClient } from '../jira/client.js';
 import { extractLiveFieldValue } from '../revert/revert.js';
 import { publishFeedEvent } from '../realtime/publish.js';
@@ -360,6 +361,7 @@ export async function blackFlag({ agentName, reason }, ctx, { skipPermCheck = fa
     by: ctx?.accountId || 'admin',
   };
   const registry = await getRegistryMap();
+  if (flag.by !== AUTO) await agentScope(registry, agentName); // refuses a name that two accounts share
   const agentKey = resolveAgentKey(registry, agentName);
   // A breach may not replace what is already set, least of all an admin's own suspension
   const current = flag.by === AUTO && (await getFlag(agentNames(registry, agentName)));
@@ -381,7 +383,9 @@ export async function restoreAgent({ agentName }, ctx, { skipPermCheck = false }
     reason: 'Restored by Race Control',
     by: ctx?.accountId || 'admin',
   };
-  const [agentKey, ...aliases] = agentNames(await getRegistryMap(), agentName);
+  const registry = await getRegistryMap();
+  await agentScope(registry, agentName);
+  const [agentKey, ...aliases] = agentNames(registry, agentName);
   await kv.set(`flag:${agentKey}`, flag);
   // A flag may have been set by display name before the agent was registered
   for (const alias of aliases) {

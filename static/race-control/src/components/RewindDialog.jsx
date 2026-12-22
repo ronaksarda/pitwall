@@ -40,7 +40,7 @@ function WorkItem({ item, fields, kept, included, isDisabled, onToggle }) {
   );
 }
 
-export function RewindDialog({ agentKey, onStarted, onClose }) {
+export function RewindDialog({ agentKey, agentName, onStarted, onClose }) {
   const [range, setRange] = useState({ sinceMinutes: 60, before: null });
   const [preview, setPreview] = useState(null);
   const [leftOut, setLeftOut] = useState([]);
@@ -80,7 +80,7 @@ export function RewindDialog({ agentKey, onStarted, onClose }) {
   return (
     <Modal onClose={onClose} width="large">
       <ModalHeader>
-        <ModalTitle>Rewind {agentKey}</ModalTitle>
+        <ModalTitle>Rewind {agentName}</ModalTitle>
       </ModalHeader>
       <ModalBody>
         <Stack space="space.150">

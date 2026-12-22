@@ -13,6 +13,7 @@ import {
   pickFlag,
 } from '../store/kv.js';
 import { listEvents, towerStats, getEventById, markReverted, NOT_APPLIED } from '../store/sql.js';
+import { sharedNames, agentScope } from '../store/agents.js';
 import { jiraClient, filterVisible } from '../jira/client.js';
 import { publishFeedEvent } from '../realtime/publish.js';
 import { executeRevert } from '../revert/revert.js';
@@ -34,8 +35,7 @@ import { latestReceipt } from '../revert/receipts.js';
 const Resolver = ResolverPkg?.default || ResolverPkg;
 const resolver = new Resolver();
 
-function buildSectors(events, agentKey, policies = []) {
-  const mine = events.filter((e) => (e.agent_name || e.actor_id) === agentKey);
+function buildSectors(mine, policies = []) {
   const byType = (t) => new Set(policies.filter((p) => p.type === t).map((p) => p.id));
   const scopeIds = byType('project_scope');
   const fieldIds = new Set([...byType('field_guard'), ...byType('transition_guard'), ...byType('bulk_delete_guard')]);
@@ -62,10 +62,11 @@ const eventKey = (e) => e.issue_key;
 
 resolver.define('getTower', async ({ payload }) => {
   const sinceMinutes = Math.min(Math.max(Number(payload?.sinceMinutes) || 1440, 1), 10080);
-  const [stats, flags, registry, events, settings, policies] = await Promise.all([
-    towerStats(sinceMinutes),
+  const registry = await getRegistryMap();
+  const shared = await sharedNames(registry);
+  const [stats, flags, events, settings, policies] = await Promise.all([
+    towerStats(sinceMinutes, [...shared.keys()]),
     getAllFlags(),
-    getRegistryMap(),
     listEvents({ sinceMinutes, limit: 50 }),
     getSettings(),
     getPolicies(),
@@ -73,15 +74,16 @@ resolver.define('getTower', async ({ payload }) => {
 
   const [visible, receipt, demo] = await Promise.all([filterVisible(events, eventKey), latestReceipt(), demoStatus()]);
 
+  const keyOf = (e) => (e.lane === 'trackwatch' && shared.has(e.agent_name) ? e.actor_id : e.agent_name || e.actor_id);
   const rows = stats.map((s) => {
     const key = s.agent_key;
     const reg = registry[resolveAgentKey(registry, key)] || registry[s.actor_id] || {};
     const flag = pickFlag(flags, [...agentNames(registry, key), s.actor_id]) || { state: 'GREEN' };
-    const latest = visible.find((e) => (e.agent_name || e.actor_id) === key);
+    const latest = visible.find((e) => keyOf(e) === key);
     const state = agentState(flag, settings.blackFlagAll);
     return {
       agentKey: key,
-      displayName: reg.displayName || key,
+      displayName: shared.get(s.shown_name)?.has(key) ? `${s.shown_name} (account ...${key.slice(-4)})` : reg.displayName || key,
       teamColor: reg.teamColor || '#0052CC',
       simulated: Boolean(s.simulated),
       flag: state !== 'GREEN' ? state : Number(s.open_items) > 0 ? 'YELLOW' : 'GREEN',
@@ -90,10 +92,11 @@ resolver.define('getTower', async ({ payload }) => {
       violations: Number(s.violations || 0),
       lastTs: Number(s.last_ts || 0),
       lastAction: latest ? `${latest.issue_key} ${latest.field_id}` : 'No activity',
-      sectors: buildSectors(events, key, policies),
+      sectors: buildSectors(events.filter((e) => keyOf(e) === key), policies),
     };
   });
 
+  if (receipt) receipt.agentName = registry[receipt.agentKey]?.displayName || receipt.agentKey;
   return { rows, blackFlagAll: settings.blackFlagAll, receipt, ...demo };
 });
 
@@ -201,17 +204,19 @@ resolver.define('saveSettings', async ({ payload }) => {
 resolver.define('getAgent', async ({ payload }) => {
   const agentKey = payload?.agentKey;
   const registry = await getRegistryMap();
-  const names = agentNames(registry, agentKey);
+  const names = await agentScope(registry, agentKey).catch(() => agentNames(registry, agentKey)); // only a view, so a shared name may show all
   const [events, flag, receipt] = await Promise.all([
     listEvents({ agent: names, sinceMinutes: 1440, limit: 20 }).then((all) => filterVisible(all, eventKey)),
-    getFlag(names),
+    getFlag(agentNames(registry, agentKey)),
     latestReceipt(names[0]),
   ]);
   return { agentKey, flag: flag || { state: 'GREEN' }, state: agentState(flag), registry: registry[names[0]] || null, events, receipt };
 });
 
 resolver.define('stewardReport', async ({ payload }) => {
-  const agentName = payload?.agentKey ? agentNames(await getRegistryMap(), payload.agentKey) : null;
+  const registry = await getRegistryMap();
+  const key = payload?.agentKey;
+  const agentName = key ? await agentScope(registry, key).catch(() => agentNames(registry, key)) : null;
   return generateStewardReport({ agentName, sinceMinutes: 1440 });
 });
 

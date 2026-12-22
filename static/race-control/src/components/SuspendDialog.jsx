@@ -4,11 +4,11 @@ import Button from '@atlaskit/button';
 import Modal, { ModalBody, ModalFooter, ModalHeader, ModalTitle } from '@atlaskit/modal-dialog';
 
 // Over limit is set by Pit Wall and only flags direct edits. Enforcing it makes it the admin's own suspension.
-export function SuspendDialog({ agentKey, isOverLimit, onConfirm, onClose }) {
+export function SuspendDialog({ agentName, isOverLimit, onConfirm, onClose }) {
   return (
     <Modal onClose={onClose}>
       <ModalHeader>
-        <ModalTitle>{isOverLimit ? `Enforce the limit on ${agentKey}?` : `Black-flag ${agentKey}?`}</ModalTitle>
+        <ModalTitle>{isOverLimit ? `Enforce the limit on ${agentName}?` : `Black-flag ${agentName}?`}</ModalTitle>
       </ModalHeader>
       <ModalBody>
         <Stack space="space.100">

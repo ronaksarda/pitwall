@@ -45,12 +45,14 @@ export async function processIssueEvent(event, { lane = 'trackwatch', bypassTrac
 
   // Auto-register newly discovered app actors so admins see them in Stewards' Room
   if (actor.actor_kind === 'app' && !registry[actor.actor_id] && !registry[agentKey] && actor.attribution_source === 'accountType') {
-    await kv.set(`registry:${actor.actor_id}`, {
+    // Also in this copy, or its name could resolve to another app that has the same one
+    registry[actor.actor_id] = {
       displayName: actor.agent_name || actor.actor_id,
       teamColor: '#0052CC',
       kind: 'app',
       autoRegistered: true,
-    });
+    };
+    await kv.set(`registry:${actor.actor_id}`, registry[actor.actor_id]);
   }
 
   const registered = Boolean(registry[agentKey] || registry[actor.actor_id]);
@@ -64,7 +66,7 @@ export async function processIssueEvent(event, { lane = 'trackwatch', bypassTrac
   const names = agentNames(registry, registry[actor.actor_id] ? actor.actor_id : agentKey);
   if (!names.includes(actor.actor_id)) names.push(actor.actor_id);
   const flag = isHuman ? null : await getFlag(names);
-  const byWindow = isHuman ? {} : await countByWindow(policies, names, ts, { restoredAt: flag?.since, lane: 'trackwatch' });
+  const byWindow = isHuman ? {} : await countByWindow(policies, [actor.actor_id], ts, { restoredAt: flag?.since, lane: 'trackwatch' });
 
   // shortcut: two copies delivered at the same instant can both pass, add a unique key if that is ever seen
   // A field with several items gets a number per item: each is logged, and planRevert knows it is only a part

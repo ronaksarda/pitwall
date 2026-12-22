@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import { Queue } from '@forge/events';
-import { kv, getRegistryMap, agentNames } from '../store/kv.js';
+import { kv, getRegistryMap } from '../store/kv.js';
+import { agentScope } from '../store/agents.js';
 import { listEvents, countByField, listEditedFields } from '../store/sql.js';
 import { jiraClient } from '../jira/client.js';
 import { FACT_FIELDS, describeIssues } from '../jira/facts.js';
@@ -40,7 +41,7 @@ export async function previewRewind({ agentKey, sinceMinutes, before = null }, c
   if (!agentKey) throw new Error('agentKey required');
   if (!WINDOWS.includes(sinceMinutes)) throw new Error('Choose the last 15 minutes, 1 hour or 24 hours.');
   if (before && !(Number.isFinite(before.ts) && typeof before.id === 'string')) throw new Error('Invalid page. Preview again.');
-  const names = agentNames(await getRegistryMap(), agentKey);
+  const names = await agentScope(await getRegistryMap(), agentKey);
   const direct = { agent: names, sinceMinutes, standing: true, lane: 'trackwatch' };
   const page = { limit: MAX_EDITS + 1, maxLimit: MAX_EDITS + 1 };
   // What belongs to the whole time range is shown and counted once, on the newest page

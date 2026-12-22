@@ -44,7 +44,7 @@ export function AgentPanel({ agentKey, totals, data, isAdmin, onBlackFlag, onRes
       <Stack space="space.150">
         <Inline spread="space-between" alignBlock="center">
           <Inline space="space.100" alignBlock="center">
-            <Heading size="small">{data?.registry?.displayName || agentKey}</Heading>
+            <Heading size="small">{totals?.displayName || data?.registry?.displayName || agentKey}</Heading>
             <FlagBadge flag={totals?.flag || state} />
           </Inline>
           <Button appearance="subtle" onClick={onClose}>Close</Button>
