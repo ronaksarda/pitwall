@@ -29,6 +29,7 @@ export function FlagBanner({
   onRefresh,
 }) {
   const [confirmAll, setConfirmAll] = useState(false);
+  const [confirmReset, setConfirmReset] = useState(false);
 
   return (
     <Box paddingBlockEnd="space.150">
@@ -55,7 +56,7 @@ export function FlagBanner({
               </Button>
             )}
             {isAdmin && !demoRunning && hasDemo && (
-              <Button appearance="subtle" isDisabled={busyDemo} onClick={onResetDemo}>
+              <Button appearance="subtle" isDisabled={busyDemo} onClick={() => setConfirmReset(true)}>
                 {busyDemo ? 'Resetting...' : 'Reset demo'}
               </Button>
             )}
@@ -130,6 +131,23 @@ export function FlagBanner({
           <ModalFooter>
             <Button appearance="subtle" onClick={() => setConfirmAll(false)}>Cancel</Button>
             <Button appearance="danger" onClick={() => { setConfirmAll(false); onToggleBlackFlagAll(); }}>Black-flag all</Button>
+          </ModalFooter>
+        </Modal>
+      )}
+      {confirmReset && (
+        <Modal onClose={() => setConfirmReset(false)}>
+          <ModalHeader>
+            <ModalTitle>Delete the demo?</ModalTitle>
+          </ModalHeader>
+          <ModalBody>
+            <Text>
+              This deletes the issues the demo created in Jira, with anything people added to them since, and the demo
+              records in Pit Wall. It cannot be undone. Your rules, real approvals and other issues stay.
+            </Text>
+          </ModalBody>
+          <ModalFooter>
+            <Button appearance="subtle" onClick={() => setConfirmReset(false)}>Cancel</Button>
+            <Button appearance="danger" onClick={() => { setConfirmReset(false); onResetDemo(); }}>Delete demo issues</Button>
           </ModalFooter>
         </Modal>
       )}

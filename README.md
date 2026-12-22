@@ -25,7 +25,7 @@ You need to be a Jira admin, in a project where apps can create, edit and delete
 3. Click the **Undo** button and wait for the receipt, which counts what was undone and what was kept. Open a demo issue and check its history.
 4. In **Review Queue -> Held**, approve the hold, or deny it with a reason. In **Needs review**, revert the change by `docs-writer`.
 5. Open **Stewards' Room**: Jira settings (gear icon) -> **Apps**, then **Stewards' Room** under **Apps** in the left sidebar. Click **Replay** on a rule, and switch **Auto-undo direct edits** on or off.
-6. Back in Race Control, click **Reset demo**. It deletes the demo issues and demo records, and leaves your rules and real approvals alone.
+6. Back in Race Control, click **Reset demo** and confirm. It deletes the demo issues and demo records, and leaves your rules and real approvals alone.
 
 If your rate limit rule is changed or off, the demo says that `release-bot` was not marked over its limit. Rewind works on it either way.
 
