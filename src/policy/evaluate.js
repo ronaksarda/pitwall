@@ -48,6 +48,7 @@ export function evaluate(input, policies = [], stats = {}, flags = {}) {
     fieldId = null,
     toStatus = null,
     registered = true,
+    bound = false, // the caller's account is the one registered for this name
     blackFlagAll = false,
   } = input || {};
 
@@ -89,6 +90,10 @@ export function evaluate(input, policies = [], stats = {}, flags = {}) {
     if (!matchesList(rule.match?.agents, agentKey) && (!actorId || !matchesList(rule.match?.agents, actorId))) {
       continue;
     }
+
+    // In Pit Lane a name is self-declared, so an exemption counts there only for a bound agent
+    const exempt = rule.type === 'rate_limit' && (lane !== 'pitlane' || bound) && rule.match?.exemptAgents;
+    if (exempt && (exempt.includes(agentKey) || exempt.includes(actorId))) continue;
 
     let hit = false;
     let ruleVerdict = rule.severity || 'YELLOW';

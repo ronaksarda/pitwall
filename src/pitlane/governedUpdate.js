@@ -138,6 +138,7 @@ async function evaluateProposal({ agentName, issueKey, field, newValue }, accoun
       fieldId: field,
       toStatus,
       registered: Boolean(registry[agentKey]),
+      bound: Boolean(allowed),
       blackFlagAll: settings.blackFlagAll,
     },
     policies,

@@ -1073,4 +1073,16 @@ describe('Over limit', () => {
     await blackFlag({ agentName: 'AutoBot', reason: 'late' }, { accountId: 'pitwall-auto' }, { skipPermCheck: true });
     assert.equal((await app.resolver('getAgent', { agentKey: 'AutoBot' })).state, 'BLACK');
   });
+
+  it('never reaches an exempt agent, but its name alone earns nothing in Pit Lane', async () => {
+    const rate = { id: 'rate', type: 'rate_limit', enabled: true, limit: 1, windowMinutes: 1, action: 'HOLD', match: { agents: ['*'], projects: ['*'], exemptAgents: ['app-1', 'bot'] } };
+    await savePolicies([rate]);
+    await chain('summary', ['Old', '1', '2', '3', '4']);
+    assert.ok(rows().every((r) => r.verdict === 'GREEN'));
+    assert.deepEqual(await getAllFlags(), {});
+    for (const v of ['a', 'b']) await update('labels', v);
+    assert.equal(rows().at(-1).outcome, 'held');
+    state.kv.set('registry:bot', { displayName: 'Rovo Triage Agent', allowedAccountId: 'requester' });
+    assert.equal((await update('labels', 'c')).status, 'APPLIED');
+  });
 });

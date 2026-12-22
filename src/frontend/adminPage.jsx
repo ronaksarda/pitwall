@@ -30,6 +30,7 @@ const AdminPage = () => {
   const [ruleTarget, setRuleTarget] = useState('priority, assignee');
   const [ruleAction, setRuleAction] = useState(FLAG_ONLY);
   const [ruleProjects, setRuleProjects] = useState('*');
+  const [ruleAgents, setRuleAgents] = useState('*');
   const [msg, setMsg] = useState(null);
 
   const load = async () => {
@@ -75,14 +76,18 @@ const AdminPage = () => {
   const buildPolicy = () => {
     const id = ruleId.trim().toLowerCase().replace(/[^a-z0-9-]/g, '-');
     const type = ruleType?.value || 'field_guard';
-    const projects = ruleProjects.split(',').map((s) => s.trim()).filter(Boolean);
-    const items = ruleTarget.split(',').map((s) => s.trim()).filter(Boolean);
+    const list = (text) => text.split(',').map((s) => s.trim()).filter(Boolean);
+    const projects = list(ruleProjects);
+    const agents = list(ruleAgents);
+    const items = list(ruleTarget);
+    // Saving a rule again under the same id must not drop its exemptions
+    const exemptAgents = policies.find((p) => p.id === id)?.match?.exemptAgents;
     return {
       id,
       name: ruleName.trim() || id,
       type,
       enabled: true,
-      match: { agents: ['*'], projects: projects.length ? projects : ['*'] },
+      match: { agents: agents.length ? agents : ['*'], projects: projects.length ? projects : ['*'], ...(exemptAgents ? { exemptAgents } : {}) },
       action: ['bulk_delete_guard', 'rate_limit'].includes(type) ? 'HOLD' : ruleAction.value, // a deletion cannot be undone, a rate limit must not undo in bulk
       severity: type === 'project_scope' || type === 'bulk_delete_guard' ? 'RED' : 'YELLOW',
       ...(type === 'field_guard' ? { fields: items } : {}),
@@ -166,11 +171,42 @@ const AdminPage = () => {
     }
   };
 
+  const rateRules = policies.filter((p) => p.type === 'rate_limit');
+  const isExempt = (key) => rateRules.length > 0 && rateRules.every((p) => p.match?.exemptAgents?.includes(key));
+
+  const toggleExempt = async (key) => {
+    const exempt = !isExempt(key);
+    const name = registry[key]?.displayName || key;
+    try {
+      let res;
+      for (const p of rateRules) {
+        const others = (p.match?.exemptAgents || []).filter((k) => k !== key);
+        res = await invoke('savePolicy', { id: p.id, match: { ...p.match, exemptAgents: exempt ? [...others, key] : others } });
+      }
+      setPolicies(res?.policies || []);
+      setMsg({
+        type: 'success',
+        text: exempt
+          ? `${name} is exempt from every rate limit. Other rules still apply. If it is Over limit now, restore it in Race Control.`
+          : `Rate limits apply to ${name} again.`,
+      });
+    } catch (err) {
+      setMsg({ type: 'error', text: err?.message || 'Permission required to edit policies.' });
+    }
+  };
+
+  const agentsOf = ({ match }) => {
+    const nameOf = (key) => registry[key]?.displayName || key;
+    const who = !match?.agents?.length || match.agents.includes('*') ? 'All' : match.agents.map(nameOf).join(', ');
+    return match?.exemptAgents?.length ? `${who}, except ${match.exemptAgents.map(nameOf).join(', ')}` : who;
+  };
+
   const policyRows = policies.map((p) => ({
     key: p.id,
     cells: [
       { key: 'name', content: p.name || p.id },
       { key: 'type', content: p.type },
+      { key: 'agents', content: agentsOf(p) },
       { key: 'scope', content: (p.match?.projects || ['*']).join(', ') },
       { key: 'severity', content: <Lozenge appearance={p.severity === 'RED' ? 'removed' : 'moved'}>{p.severity === 'RED' ? 'High' : 'Normal'}</Lozenge> },
       {
@@ -193,6 +229,12 @@ const AdminPage = () => {
       { key: 'id', content: k },
       { key: 'name', content: v.displayName || k },
       { key: 'account', content: v.allowedAccountId || 'Any caller: name is self-declared' },
+      {
+        key: 'exempt',
+        content: rateRules.length === 0
+          ? 'No rate limit rule'
+          : <Toggle label={`Exempt ${v.displayName || k} from the rate limit`} isChecked={isExempt(k)} onChange={() => toggleExempt(k)} />,
+      },
       { key: 'actions', content: <Button appearance="subtle" spacing="compact" onClick={() => removeAgent(k)}>Remove</Button> },
     ],
   }));
@@ -253,6 +295,7 @@ const AdminPage = () => {
             onChange={setRuleType}
           />
           <Textfield name="ruleProjects" placeholder="Projects (* or SCRUM,FIN)" value={ruleProjects} onChange={(e) => setRuleProjects(e.target.value)} />
+          <Textfield name="ruleAgents" placeholder="Agents (* or display names)" value={ruleAgents} onChange={(e) => setRuleAgents(e.target.value)} />
           <Textfield name="ruleTarget" placeholder="Fields / Statuses / Rate N" value={ruleTarget} onChange={(e) => setRuleTarget(e.target.value)} />
           <Select options={[FLAG_ONLY, UNDO]} value={ruleAction} onChange={setRuleAction} />
           <Button onClick={() => replay(buildPolicy())}>Replay</Button>
@@ -263,6 +306,7 @@ const AdminPage = () => {
             cells: [
               { key: 'name', content: 'Rule' },
               { key: 'type', content: 'Type' },
+              { key: 'agents', content: 'Agents' },
               { key: 'scope', content: 'Projects' },
               { key: 'severity', content: 'Severity' },
               { key: 'action', content: 'Auto-undo direct edits' },
@@ -281,6 +325,10 @@ const AdminPage = () => {
           In Pit Lane, an agent states its own name. Set the Atlassian account that may use a name, and any other caller is denied.
           To clear it, remove the agent and register it again.
         </Text>
+        <Text>
+          Exempt automation you trust to make many edits, such as Jira Automation. An app appears here after its first logged edit.
+          In Pit Lane the exemption works only for a name bound to an account.
+        </Text>
         <Inline space="space.100" alignBlock="end">
           <Textfield name="agentKey" placeholder="AccountId or agent slug" value={agentKey} onChange={(e) => setAgentKey(e.target.value)} />
           <Textfield name="displayName" placeholder="Display name" value={displayName} onChange={(e) => setDisplayName(e.target.value)} />
@@ -293,6 +341,7 @@ const AdminPage = () => {
               { key: 'id', content: 'Key / AccountId' },
               { key: 'name', content: 'Display Name' },
               { key: 'account', content: 'Allowed caller account' },
+              { key: 'exempt', content: 'Exempt from the rate limit' },
               { key: 'actions', content: '' },
             ],
           }}

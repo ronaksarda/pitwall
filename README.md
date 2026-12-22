@@ -13,6 +13,8 @@ Approval gates only stop agents that use them. Pit Wall also catches agents that
 
 **Rewind.** A Jira admin picks an agent and the last 15 minutes, hour or 24 hours. The preview changes nothing in Jira. It lists, per work item and field, what will be undone, what is kept because it changed since, and what cannot be undone and why. Each work item shows its title, status, assignee, release and blocking links, as far as you may see them. Work items that are Done, in a released or dated release, or blocking others come first. Untick any you want to leave out. A field the agent edited several times goes back to the value before the first of those edits. Confirming undoes only the edits in the preview, and checks each field again just before writing. A receipt says how many work items were involved, when the edits were made, how many were undone, kept or left out and why, and how long the undo took. Pit Lane changes stay, because they passed the rules or a person approved them.
 
+**Trusted automation.** Rules cover all agents unless you name some. In the Agent Registry an admin can exempt an agent, such as Jira Automation, from the rate limit. Other rules still apply to it. In Pit Lane the exemption works only for a name bound to an account.
+
 **Rule replay.** In Stewards' Room, try a rule on already logged changes before you turn it on. It says how many it would have flagged and, with auto-undo on, how many of those it could have undone. It changes nothing.
 
 ## Five-minute test (no Rovo needed)
