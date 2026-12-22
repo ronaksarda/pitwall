@@ -1,10 +1,9 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { invoke, realtime } from '@forge/bridge';
 import { Box, Stack, Inline, Text } from '@atlaskit/primitives';
-import EmptyState from '@atlaskit/empty-state';
+import Heading from '@atlaskit/heading';
 import SectionMessage from '@atlaskit/section-message';
 import Button, { ButtonGroup } from '@atlaskit/button';
-import { FlagGroup, AutoDismissFlag } from '@atlaskit/flag';
 import { token } from '@atlaskit/tokens';
 import { FlagBanner } from './components/FlagBanner';
 import { TimingTower } from './components/TimingTower';
@@ -72,6 +71,7 @@ export default function App() {
   const pushToast = useCallback((title, description = '') => {
     const id = `${Date.now()}-${Math.random()}`;
     setToasts((prev) => [{ id, title, description }, ...prev].slice(0, 3));
+    setTimeout(() => setToasts((prev) => prev.filter((t) => t.id !== id)), 8000);
   }, []);
 
   const refresh = useCallback(async () => {
@@ -269,6 +269,7 @@ export default function App() {
   const hasBlack = blackFlagAll || tower.some((r) => r.flag === 'BLACK');
   const hasYellow = queue.held.length > 0 || tower.some((r) => r.flag === 'YELLOW' || r.flag === 'RED');
   const sessionFlag = hasBlack ? 'BLACK' : tower.some((r) => r.flag === 'OVER') ? 'OVER' : hasYellow ? 'YELLOW' : 'GREEN';
+  const isEmpty = !loading && tower.length === 0 && feed.length === 0;
   const demoRunning = ['queued', 'running'].includes(demo?.state);
   const latestTs = feed[0]?.ts ? Number(feed[0].ts) : null;
   const showReceipt = receipt && receipt.id !== dismissedReceipt && Date.now() - receipt.at < 3600_000;
@@ -286,6 +287,7 @@ export default function App() {
           eventCount={tower.reduce((sum, r) => sum + r.changes, 0)}
           lastEventAge={latestTs ? formatAge(latestTs) : 'over 24h'}
           hasDemo={hasDemo}
+          isEmpty={isEmpty}
           isAdmin={isAdmin}
           blackFlagAll={blackFlagAll}
           busyDemo={busyDemo}
@@ -335,18 +337,28 @@ export default function App() {
         </Box>
       )}
 
-      {!loading && tower.length === 0 && feed.length === 0 ? (
-        <EmptyState
-          header="Track is clear. No agent activity in the last 24h."
-          description="Connect Rovo, Jira Automation, or MCP to start capturing live agent telemetry."
-          primaryAction={
-            isAdmin ? (
-              <Button appearance="subtle" isDisabled={busyDemo || demoRunning} onClick={() => setSeedOpen(true)}>
-                {demoRunning ? 'Creating demo...' : 'Seed demo'}
-              </Button>
-            ) : null
-          }
-        />
+      {isEmpty ? (
+        <Box padding="space.400">
+          <Stack space="space.200">
+            <Heading size="medium">No agent edits in the last 24 hours</Heading>
+            {isAdmin ? (
+              <>
+                <ol>
+                  <li>Create the demo. It adds nine labelled issues to a project you choose.</li>
+                  <li>Press Rewind on release-bot, check the preview, and undo its edits.</li>
+                  <li>Set your own rules in Stewards' Room: Jira settings, then Apps.</li>
+                </ol>
+                <Inline>
+                  <Button appearance="primary" isDisabled={busyDemo || demoRunning} onClick={() => setSeedOpen(true)}>
+                    {demoRunning ? 'Creating demo...' : 'Create the demo'}
+                  </Button>
+                </Inline>
+              </>
+            ) : (
+              <Text>Edits by app accounts, such as Jira Automation or an AI agent, appear here once they happen. A Jira admin can create a demo.</Text>
+            )}
+          </Stack>
+        </Box>
       ) : (
         <Stack space="space.150">
           <Inline space="space.100" alignBlock="center" shouldWrap>
@@ -438,11 +450,15 @@ export default function App() {
       )}
       {seedOpen && <SeedDialog onSeed={handleRunDemo} onClose={() => setSeedOpen(false)} />}
 
-      <FlagGroup onDismissed={(id) => setToasts((prev) => prev.filter((t) => t.id !== id))}>
+      {/* In the page flow at its end, on the left: buttons are on the right, and clicks pass through */}
+      <div className="pw-toasts" role="status">
         {toasts.map((t) => (
-          <AutoDismissFlag key={t.id} id={t.id} title={t.title} description={t.description} />
+          <div key={t.id} className="pw-toast">
+            <strong>{t.title}</strong>
+            {t.description && <div>{t.description}</div>}
+          </div>
         ))}
-      </FlagGroup>
+      </div>
     </Box>
   );
 }

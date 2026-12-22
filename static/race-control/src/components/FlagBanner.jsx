@@ -17,6 +17,7 @@ export function FlagBanner({
   blackFlagAll,
   busyDemo,
   hasDemo,
+  isEmpty,
   demoRunning,
   stopped,
   onRewind,
@@ -48,7 +49,7 @@ export function FlagBanner({
                 {blackFlagAll ? 'Lift black flag for all' : 'Black-flag all'}
               </Button>
             )}
-            {isAdmin && (demoRunning || !hasDemo) && (
+            {isAdmin && !isEmpty && (demoRunning || !hasDemo) && (
               <Button appearance="subtle" isDisabled={busyDemo || demoRunning} onClick={onRunDemo}>
                 {demoRunning ? 'Creating demo...' : 'Seed demo'}
               </Button>
