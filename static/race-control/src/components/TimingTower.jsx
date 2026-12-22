@@ -2,7 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { Box, Stack, Inline, Text } from '@atlaskit/primitives';
 import Heading from '@atlaskit/heading';
 import { token } from '@atlaskit/tokens';
-import { FlagBadge } from './FlagBadge';
+import { FlagBadge, SimulatedLozenge } from './FlagBadge';
 import { SectorBars } from './SectorBars';
 
 function formatAgo(ts, now) {
@@ -88,7 +88,10 @@ export function TimingTower({ rows = [], selectedAgent, onSelectAgent, loading }
                     {isBlack ? 'DSQ' : `P${idx + 1}`}
                   </Text>
                   <Stack space="space.025">
-                    <Text weight="semibold">{r.displayName}</Text>
+                    <Inline space="space.075" alignBlock="center">
+                      <Text weight="semibold">{r.displayName}</Text>
+                      <SimulatedLozenge show={r.simulated} />
+                    </Inline>
                     <Text size="small" color="color.text.subtle" className="pw-tabular">
                       {r.lastAction} · {formatAgo(r.lastTs, now)}
                     </Text>

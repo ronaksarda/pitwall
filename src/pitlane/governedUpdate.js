@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 import { Queue } from '@forge/events';
-import { evaluate } from '../policy/evaluate.js';
+import { evaluate, isDenied } from '../policy/evaluate.js';
 import { kv, getPolicies, getRegistryMap, getSettings, resolveAgentKey, agentNames, getFlag } from '../store/kv.js';
 import { insertEvent, countByWindow, listEvents, setOutcome } from '../store/sql.js';
 import { jiraClient } from '../jira/client.js';
@@ -78,14 +78,31 @@ async function readField(issueKey, field) {
   return { val: extractLiveFieldValue(field, issue?.fields), str: str ?? null };
 }
 
-// What Jira holds after a write. If it cannot be read, the submitted value makes a later revert manual, never wrong.
+function toList(field, value) {
+  if (Array.isArray(value)) return value.map((v) => String(v?.id || v?.name || v));
+  if (field === 'labels') return String(value ?? '').split(/[,\s]+/).filter(Boolean);
+  if (field === 'fixVersions') return String(value ?? '').split(',').map((v) => v.trim()).filter(Boolean);
+  return [String(value?.id || value?.name || (value ?? '')).trim()];
+}
+
+// Requests may name ids or names, so either may match.
+function holdsRequested(field, requested, { val, str }) {
+  const norm = (v) => toList(field, v).map((x) => (field === 'summary' ? x : x.toLowerCase())).sort().join('\n');
+  return [val, str].some((live) => norm(live) === norm(requested));
+}
+
+// What Jira holds after a write, with a note when that is not what was asked for: a workflow or automation
+// can change it. If it cannot be read, the submitted value makes a later revert manual, never wrong.
 async function readWritten(issueKey, field, newValue) {
   try {
-    return await readField(issueKey, field);
+    const written = await readField(issueKey, field);
+    if (holdsRequested(field, newValue, written)) return written;
+    logError('write check', issueKey, new Error(`${field} differs from the request`));
+    return { ...written, status: 'APPLIED_DIFFERENT', note: `Jira accepted the write but differs from the request: ${field} is now "${written.str ?? ''}"` };
   } catch (err) {
     logError('read after write', issueKey, err);
-    const submitted = typeof newValue === 'object' ? JSON.stringify(newValue) : String(newValue ?? '');
-    return { val: submitted, str: submitted };
+    const submitted = toList(field, newValue).join(field === 'labels' ? ' ' : ', ');
+    return { val: submitted, str: submitted, status: 'APPLIED_UNVERIFIED', note: `Jira accepted the write, but ${field} could not be read back to check it` };
   }
 }
 
@@ -95,9 +112,15 @@ export function isRateLimitBlack({ verdict, policyIds }) {
 }
 
 // Shared by preflight and governedUpdate. Agents may use their registry key or display name.
-async function evaluateProposal({ agentName, issueKey, field, newValue }) {
+// The name is self-declared, unless the registry entry names the one account that may use it.
+async function evaluateProposal({ agentName, issueKey, field, newValue }, accountId) {
   const registry = await getRegistryMap();
   const agentKey = resolveAgentKey(registry, agentName);
+  const allowed = registry[agentKey]?.allowedAccountId;
+  if (allowed && allowed !== accountId) {
+    const reasons = [`Caller is not the account bound to agent "${agentKey}"`];
+    return { agentKey, impostor: true, evalRes: { verdict: 'RED', action: 'DENY', policyIds: ['caller-mismatch'], reasons } };
+  }
   const names = agentNames(registry, agentName);
   const [policies, flag, settings] = await Promise.all([getPolicies(), getFlag(names), getSettings()]);
   let toStatus = field === 'status' ? String(newValue || '') : null;
@@ -118,22 +141,24 @@ async function evaluateProposal({ agentName, issueKey, field, newValue }) {
       blackFlagAll: settings.blackFlagAll,
     },
     policies,
-    { byWindow: await countByWindow(policies, names, Date.now(), flag?.since) },
+    { byWindow: await countByWindow(policies, names, Date.now(), { restoredAt: flag?.since }) },
     { [agentKey]: flag }
   );
-  return { agentKey, evalRes };
+  return { agentKey, bound: Boolean(allowed), evalRes };
 }
 
-export async function preflightPolicy({ agentName, issueKey, field, newValue }) {
+export async function preflightPolicy({ agentName, issueKey, field, newValue }, ctx) {
   validateProposal({ agentName, issueKey, field });
-  const { evalRes } = await evaluateProposal({ agentName, issueKey, field, newValue });
+  const { evalRes } = await evaluateProposal({ agentName, issueKey, field, newValue }, ctx?.accountId);
 
+  const wouldDeny = isDenied(evalRes);
   return {
     verdict: evalRes.verdict,
     action: evalRes.action,
     reasons: evalRes.reasons,
     policyIds: evalRes.policyIds,
-    wouldHold: evalRes.action === 'HOLD' || evalRes.verdict === 'YELLOW',
+    wouldDeny,
+    wouldHold: !wouldDeny && (evalRes.action === 'HOLD' || evalRes.verdict === 'YELLOW'),
   };
 }
 
@@ -151,12 +176,17 @@ export async function governedUpdate(
     }
   }
 
-  const { agentKey, evalRes } = await evaluateProposal({ agentName, issueKey, field, newValue });
+  const { agentKey, bound, impostor, evalRes } = await evaluateProposal(
+    { agentName, issueKey, field, newValue },
+    ctx?.accountId
+  );
+  // An impostor's attempts are logged under its own account, never counted against the agent it named
+  const loggedAs = impostor ? requestedBy : agentKey;
 
   const minuteBucket = Math.floor(Date.now() / 60_000);
   const idemHash = crypto
     .createHash('sha1')
-    .update(`${agentKey}|${issueKey}|${field}|${JSON.stringify(newValue)}|${minuteBucket}`)
+    .update(`${requestedBy}|${agentKey}|${issueKey}|${field}|${JSON.stringify(newValue)}|${minuteBucket}`)
     .digest('hex');
   const idemKey = `idem:${idemHash}`;
 
@@ -169,13 +199,11 @@ export async function governedUpdate(
     logError('read before write', issueKey, err);
     return null;
   });
-  const submitted = Array.isArray(newValue)
-    ? (field === 'labels' ? newValue.join(' ') : newValue.map((v) => v?.id || v?.name || v).join(', '))
-    : String(newValue ?? '');
+  const submitted = toList(field, newValue).join(field === 'labels' ? ' ' : ', ');
   let to = { val: submitted, str: submitted };
 
   let result;
-  if (evalRes.verdict === 'RED' || evalRes.verdict === 'BLACK' || evalRes.action === 'DENY') {
+  if (isDenied(evalRes)) {
     result = { status: 'DENIED', message: `DENIED: ${evalRes.reasons.join('; ')}`, verdict: evalRes.verdict, eventId };
   } else if (evalRes.action === 'HOLD' || evalRes.verdict === 'YELLOW') {
     const approvalId = crypto.randomUUID();
@@ -208,15 +236,16 @@ export async function governedUpdate(
     const trace = `pitwall-pitlane-${eventId}`;
     await applyJiraWrite(issueKey, field, newValue, trace);
     to = await readWritten(issueKey, field, newValue);
-    result = { status: 'APPLIED', message: 'APPLIED', verdict: 'GREEN', eventId };
+    const status = to.status || 'APPLIED';
+    result = { status, message: to.note ? `${status}: ${to.note}` : status, verdict: 'GREEN', eventId };
   }
 
   await insertEvent({
     id: eventId,
     ts,
-    actor_id: agentKey,
+    actor_id: loggedAs,
     actor_kind: 'pitlane',
-    agent_name: agentKey,
+    agent_name: loggedAs,
     on_behalf_of: requestedBy,
     attribution_source: attributionSource,
     lane: 'pitlane',
@@ -231,12 +260,13 @@ export async function governedUpdate(
     to_str: to.str,
     verdict: evalRes.verdict,
     policy_ids: evalRes.policyIds,
-    reasons: evalRes.reasons,
-    outcome: { APPLIED: 'applied', HELD_FOR_APPROVAL: 'held', DENIED: 'denied' }[result.status],
+    reasons: [...evalRes.reasons, ...(to.note ? [to.note] : [])],
+    outcome: { HELD_FOR_APPROVAL: 'held', DENIED: 'denied' }[result.status] || 'applied',
     reverted: 0,
   });
 
-  if (isRateLimitBlack(evalRes)) {
+  // A self-declared name proves nothing, so it may not get another agent suspended
+  if (bound && isRateLimitBlack(evalRes)) {
     await blackFlag({ agentName: agentKey, reason: evalRes.reasons.join('; ') }, { accountId: 'pitwall-auto' }, { skipPermCheck: true });
   }
   await kv.set(idemKey, result, { ttl: 120 });
@@ -244,7 +274,7 @@ export async function governedUpdate(
   return result;
 }
 
-export async function decideApproval({ approvalId, decision }, ctx) {
+export async function decideApproval({ approvalId, decision, reason }, ctx) {
   const key = `approval:${approvalId}`;
   const approval = await kv.get(key);
   if (!approval) throw new Error(`Approval ${approvalId} not found`);
@@ -260,7 +290,11 @@ export async function decideApproval({ approvalId, decision }, ctx) {
 
   let written = null;
   if (decision === 'approve') {
-    const { field, newValue, fromKnown, fromVal } = approval.proposal;
+    const { agentName, field, newValue, fromKnown, fromVal } = approval.proposal;
+    const [settings, flag] = await Promise.all([getSettings(), getFlag(agentNames(await getRegistryMap(), agentName))]);
+    if (settings.blackFlagAll || flag?.state === 'BLACK') {
+      throw new Error(`Nothing was written: ${agentName} is suspended. Restore it first, or deny this request.`);
+    }
     if (!fromKnown) {
       throw new Error(`Nothing was written: ${field} on ${issueKey} could not be read when this was requested. Deny it and have the agent ask again.`);
     }
@@ -272,13 +306,18 @@ export async function decideApproval({ approvalId, decision }, ctx) {
     await applyJiraWrite(issueKey, field, newValue, trace);
     written = await readWritten(issueKey, field, newValue);
     approval.status = 'approved';
+    if (written.note) approval.note = written.note;
   } else {
     approval.status = 'denied';
+    approval.decisionReason = String(reason || '').trim().slice(0, 500);
   }
   approval.decidedBy = ctx?.accountId || 'human';
   approval.decidedAt = Date.now();
   await kv.set(key, approval);
-  await setOutcome(approval.eventId, written ? 'applied' : 'denied', written);
+  await setOutcome(approval.eventId, written ? 'applied' : 'denied', written && {
+    ...written,
+    reasons: [...approval.reasons, ...(written.note ? [written.note] : [])],
+  });
   await publishFeedEvent({ id: approval.eventId, verdict: approval.status, issueKey });
   return approval;
 }

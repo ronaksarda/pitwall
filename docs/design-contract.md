@@ -17,9 +17,9 @@
 
 ## 5 UI States
 1. **Loading**: Fixed-width skeleton rows (no layout shift).
-2. **Empty**: `"Track is clear. No agent activity in the last 24h."` + admin-only `"Run demo race"`.
+2. **Empty**: `"Track is clear. No agent activity in the last 24h."` + admin-only `"Seed demo"`.
 3. **Error**: Cause + fix (`"Could not load telemetry. Check Jira connection and retry."`).
-4. **Partial**: Honest lag (`"Track Watch: live · Ns lag"` / `"Polling every 4s"`).
+4. **Partial**: Honest lag (`"LAST 3h ago"`).
 5. **Permission**: Read-only + cause + fix (`"You need Edit permission on SCRUM-12 to revert this. Ask a project admin."`).
 
 ## Keyboard & Motion

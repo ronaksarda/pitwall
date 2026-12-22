@@ -15,7 +15,7 @@ export const DEFAULT_POLICIES = [
     type: 'project_scope',
     enabled: true,
     match: { agents: ['*'], projects: ['*'] },
-    action: 'REVERT',
+    action: 'HOLD',
     severity: 'RED',
   },
   {
@@ -45,7 +45,7 @@ export const DEFAULT_POLICIES = [
     type: 'bulk_delete_guard',
     enabled: true,
     match: { agents: ['*'], projects: ['*'] },
-    action: 'REVERT',
+    action: 'HOLD',
     severity: 'RED',
   },
 ];

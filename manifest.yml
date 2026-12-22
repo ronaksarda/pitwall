@@ -75,6 +75,7 @@ modules:
         - preflight-policy
         - governed-update
         - list-pending-approvals
+        - check-approval
         - revert-change
         - black-flag-agent
         - explain-incident
@@ -143,8 +144,9 @@ modules:
       function: aGovernedUpdate
       actionVerb: UPDATE
       description: Policy-checked Jira write via Pit Lane. Returns APPLIED,
+        APPLIED_DIFFERENT (Jira now holds something else), APPLIED_UNVERIFIED,
         HELD_FOR_APPROVAL:<id>, or DENIED:<reason>. Unregistered agents are
-        always HELD. Approvals happen only in Race Control.
+        always held or denied. Only a person can approve, in Jira.
       inputs:
         agentName:
           title: Agent name
@@ -179,6 +181,19 @@ modules:
       description: Returns up to 50 pending Pit Lane approval holds waiting for human
         review in Race Control. Read-only; no agent tool can approve or deny
         holds.
+    - key: check-approval
+      name: Check approval
+      function: aCheckApproval
+      actionVerb: GET
+      description: Returns the status (pending, approved, denied), decision and
+        reviewer reason of one held request, by the approval id that
+        governed-update returned. Read-only.
+      inputs:
+        approvalId:
+          title: Approval ID
+          type: string
+          required: true
+          description: The id after HELD_FOR_APPROVAL in the governed-update result.
     - key: revert-change
       name: Revert change
       function: aRevertChange
@@ -246,6 +261,7 @@ modules:
           - revert-change
           - black-flag-agent
           - list-pending-approvals
+          - check-approval
   rovo:mcp:
     - key: pitwall-mcp
       name: Pit Wall
@@ -254,6 +270,7 @@ modules:
         - preflight-policy
         - governed-update
         - list-pending-approvals
+        - check-approval
         - explain-incident
   sql:
     - key: main
@@ -282,6 +299,8 @@ modules:
       handler: index.aGovernedUpdate
     - key: aListApprovals
       handler: index.aListApprovals
+    - key: aCheckApproval
+      handler: index.aCheckApproval
     - key: aRevertChange
       handler: index.aRevertChange
     - key: aBlackFlag

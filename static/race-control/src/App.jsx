@@ -13,6 +13,13 @@ import { TelemetryFeed } from './components/TelemetryFeed';
 import { ReviewQueue } from './components/ReviewQueue';
 import { AgentPanel } from './components/AgentPanel';
 
+function formatAge(ts) {
+  const sec = Math.max(0, Math.floor((Date.now() - ts) / 1000));
+  if (sec < 60) return `${sec}s`;
+  if (sec < 3600) return `${Math.floor(sec / 60)}m`;
+  return `${Math.floor(sec / 3600)}h`;
+}
+
 class PanelBoundary extends React.Component {
   constructor(props) {
     super(props);
@@ -38,6 +45,10 @@ export default function App() {
   const [blackFlagAll, setBlackFlagAll] = useState(false);
   const [feed, setFeed] = useState([]);
   const [queue, setQueue] = useState({ held: [], violations: [], resolved: [] });
+  const [receipt, setReceipt] = useState(null);
+  const [dismissedReceipt, setDismissedReceipt] = useState(null);
+  const [hasDemo, setHasDemo] = useState(false);
+  const [live, setLive] = useState(false);
   const [isAdmin, setIsAdmin] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
@@ -64,6 +75,8 @@ export default function App() {
       ]);
       setTower(tRes?.rows || []);
       setBlackFlagAll(Boolean(tRes?.blackFlagAll));
+      setReceipt(tRes?.receipt || null);
+      setHasDemo(Boolean(tRes?.hasDemo));
       setFeed(fRes?.events || []);
       setQueue(qRes || { held: [], violations: [], resolved: [] });
       setIsAdmin(Boolean(pRes?.isAdmin));
@@ -76,21 +89,27 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    refresh();
-    const id = setInterval(refresh, 4000);
     let subPromise = null;
     try {
       subPromise = realtime.subscribeGlobal('pitwall-feed', () => refresh());
+      Promise.resolve(subPromise).then(() => setLive(true)).catch(() => {});
     } catch {
       // Fallback polling already active
     }
     return () => {
-      clearInterval(id);
+      setLive(false);
       if (subPromise && typeof subPromise.then === 'function') {
         subPromise.then((s) => s?.unsubscribe && s.unsubscribe()).catch(() => {});
       }
     };
   }, [refresh]);
+
+  // Realtime does the work when it is connected; polling is then only a safety net
+  useEffect(() => {
+    refresh();
+    const id = setInterval(refresh, live ? 30000 : 4000);
+    return () => clearInterval(id);
+  }, [refresh, live]);
 
   useEffect(() => {
     if (!selectedAgent) {
@@ -98,7 +117,7 @@ export default function App() {
       return;
     }
     invoke('getAgent', { agentKey: selectedAgent }).then(setAgentData).catch(() => {});
-  }, [selectedAgent, feed]);
+  }, [selectedAgent, feed, receipt?.id]);
 
   const filteredFeed = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -113,10 +132,10 @@ export default function App() {
     });
   }, [feed, search, laneFilter, flaggedOnly]);
 
-  const handleDecide = async (approvalId, decision) => {
+  const handleDecide = async (approvalId, decision, reason) => {
     try {
-      const res = await invoke('decide', { approvalId, decision });
-      pushToast(decision === 'approve' ? `Approved ${res?.proposal?.issueKey}` : `Denied ${res?.proposal?.issueKey}`);
+      const res = await invoke('decide', { approvalId, decision, reason });
+      pushToast(decision === 'approve' ? `Approved ${res?.proposal?.issueKey}` : `Denied ${res?.proposal?.issueKey}`, res?.note);
       await refresh();
     } catch (err) {
       pushToast('Action blocked', err?.message || 'Permission check failed.');
@@ -210,12 +229,12 @@ export default function App() {
   const handleRunDemo = async () => {
     setBusyDemo(true);
     try {
-      await invoke('runDemo', { scene: 'all' });
-      pushToast('Demo race seeded', '3 agents, Pit Lane hold, and Track Watch sweep logged.');
-      await refresh();
+      const res = await invoke('runDemo', { scene: 'all' });
+      pushToast('Demo running', res?.message);
     } catch (err) {
       pushToast('Demo failed', err?.message);
     } finally {
+      await refresh(); // also after a failure: some issues may exist and need Reset
       setBusyDemo(false);
     }
   };
@@ -223,12 +242,12 @@ export default function App() {
   const handleResetDemo = async () => {
     setBusyDemo(true);
     try {
-      await invoke('runDemo', { scene: 'reset' });
-      pushToast('Demo reset', 'Cleared demo rows and flags.');
-      await refresh();
+      const res = await invoke('runDemo', { scene: 'reset' });
+      pushToast('Demo reset', res?.message);
     } catch (err) {
       pushToast('Reset failed', err?.message || 'Could not reset demo.');
     } finally {
+      await refresh(); // also after a failure: some issues may exist and need Reset
       setBusyDemo(false);
     }
   };
@@ -237,7 +256,7 @@ export default function App() {
   const hasYellow = queue.held.length > 0 || tower.some((r) => r.flag === 'YELLOW' || r.flag === 'RED');
   const sessionFlag = hasBlack ? 'BLACK' : hasYellow ? 'YELLOW' : 'GREEN';
   const latestTs = feed[0]?.ts ? Number(feed[0].ts) : null;
-  const lagSeconds = latestTs ? Math.min(180, Math.max(0, Math.floor((Date.now() - latestTs) / 1000))) : 0;
+  const showReceipt = receipt && receipt.id !== dismissedReceipt && Date.now() - receipt.at < 3600_000;
 
   return (
     <Box padding="space.200">
@@ -247,8 +266,9 @@ export default function App() {
           agentCount={tower.length}
           heldCount={queue.held.length}
           violationCount={queue.violations.length}
-          eventCount={feed.length}
-          lagSeconds={lagSeconds}
+          eventCount={tower.reduce((sum, r) => sum + r.changes, 0)}
+          lastEventAge={latestTs ? formatAge(latestTs) : 'over 24h'}
+          hasDemo={hasDemo}
           isAdmin={isAdmin}
           blackFlagAll={blackFlagAll}
           busyDemo={busyDemo}
@@ -259,6 +279,20 @@ export default function App() {
           onRefresh={refresh}
         />
       </PanelBoundary>
+
+      {showReceipt && (
+        <Box paddingBlockEnd="space.200">
+          <SectionMessage appearance={receipt.keptCount ? 'warning' : 'success'} title={`${receipt.agentKey}: ${receipt.summary}`}>
+            <Text>
+              Black-flag sweep of direct edits from the last 60 minutes, {new Date(receipt.at).toLocaleTimeString()}, triggered by {receipt.by}.
+            </Text>
+            <ButtonGroup>
+              <Button appearance="subtle" onClick={() => setSelectedAgent(receipt.agentKey)}>See receipt</Button>
+              <Button appearance="subtle" onClick={() => setDismissedReceipt(receipt.id)}>Dismiss</Button>
+            </ButtonGroup>
+          </SectionMessage>
+        </Box>
+      )}
 
       {error && (
         <Box paddingBlockEnd="space.200">
@@ -336,6 +370,7 @@ export default function App() {
               <PanelBoundary>
                 <AgentPanel
                   agentKey={selectedAgent}
+                  totals={tower.find((r) => r.agentKey === selectedAgent)}
                   data={agentData}
                   isAdmin={isAdmin}
                   onBlackFlag={handleBlackFlag}

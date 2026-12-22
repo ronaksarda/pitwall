@@ -33,7 +33,7 @@ const CREATE_AGENT_EVENTS = `CREATE TABLE IF NOT EXISTS agent_events (
   INDEX idx_changelog (changelog_id)
 )`;
 
-// outcome: applied | held | denied | blocked | revert_failed (applied, but the auto-revert did not go through)
+// outcome: applied | held | denied | blocked, or still in place after an auto-revert: kept (not safe or possible) | revert_failed (error)
 export const NOT_APPLIED = ['held', 'denied', 'blocked'];
 
 let migrated = false;
@@ -125,6 +125,7 @@ export async function listEvents({
   lane = null,
   verdict = null,
   limit = 50,
+  offset = 0,
   maxLimit = 50,
 } = {}) {
   await ensureMigrated();
@@ -156,9 +157,18 @@ export async function listEvents({
     params.push(verdict);
   }
 
-  const query = `SELECT * FROM agent_events WHERE ${clauses.join(' AND ')} ORDER BY ts DESC LIMIT ${clampedLimit}`;
+  const query = `SELECT * FROM agent_events WHERE ${clauses.join(' AND ')} ORDER BY ts DESC, id LIMIT ${clampedLimit} OFFSET ${Number(offset) || 0}`;
   const res = await sql.prepare(query).bindParams(...params).execute();
   return res?.rows || [];
+}
+
+export async function listAllEvents(filter) {
+  const byId = new Map(); // rows logged while paging shift the pages, so the same row can come back twice
+  for (let offset = 0; ; offset += 500) {
+    const page = await listEvents({ ...filter, limit: 500, maxLimit: 500, offset });
+    for (const row of page) byId.set(row.id, row);
+    if (page.length < 500) return [...byId.values()];
+  }
 }
 
 export async function getEventById(id) {
@@ -171,39 +181,40 @@ export async function getLatestFlaggedEventByIssue(issueKey) {
   await ensureMigrated();
   const res = await sql
     .prepare(
-      "SELECT * FROM agent_events WHERE issue_key = ? AND reverted = 0 AND outcome IN ('applied','revert_failed') AND verdict IN ('YELLOW','RED','BLACK') ORDER BY ts DESC LIMIT 1"
+      "SELECT * FROM agent_events WHERE issue_key = ? AND reverted = 0 AND outcome NOT IN ('held','denied','blocked') AND verdict IN ('YELLOW','RED','BLACK') ORDER BY ts DESC LIMIT 1"
     )
     .bindParams(issueKey)
     .execute();
   return res?.rows?.[0] || null;
 }
 
-export async function countByActorSince(agent, sinceMs) {
+export async function countByActorSince(agent, sinceMs, lane = null) {
   await ensureMigrated();
   const { clause, params } = agentClause(agent);
   const res = await sql
-    .prepare(`SELECT COUNT(*) AS cnt FROM agent_events WHERE ${clause} AND ts >= ?`)
-    .bindParams(...params, Number(sinceMs))
+    .prepare(`SELECT COUNT(*) AS cnt FROM agent_events WHERE ${clause} AND ts >= ?${lane ? ' AND lane = ?' : ''}`)
+    .bindParams(...params, Number(sinceMs), ...(lane ? [lane] : []))
     .execute();
   return Number(res?.rows?.[0]?.cnt || 0);
 }
 
 // Changes per rate_limit window ({ minutes: count }); edits from before a restore do not count again.
-export async function countByWindow(policies, agent, now, restoredAt = 0) {
+export async function countByWindow(policies, agent, now, { restoredAt = 0, lane = null } = {}) {
   const out = {};
   for (const rule of policies) {
     if (!rule?.enabled || rule.type !== 'rate_limit') continue;
     const minutes = rateWindow(rule);
-    out[minutes] ??= await countByActorSince(agent, Math.max(now - minutes * 60_000, restoredAt));
+    out[minutes] ??= await countByActorSince(agent, Math.max(now - minutes * 60_000, restoredAt), lane);
   }
   return out;
 }
 
+// Leaves reverted rows alone: a sweep and a single revert can race.
 export async function setOutcome(id, outcome, written = null) {
   await ensureMigrated();
   await sql
-    .prepare(`UPDATE agent_events SET outcome = ?${written ? ', to_val = ?, to_str = ?' : ''} WHERE id = ?`)
-    .bindParams(outcome, ...(written ? [written.val, written.str] : []), id)
+    .prepare(`UPDATE agent_events SET outcome = ?${written ? ', to_val = ?, to_str = ?, reasons = ?' : ''} WHERE id = ? AND reverted = 0`)
+    .bindParams(outcome, ...(written ? [written.val, written.str, JSON.stringify(written.reasons)] : []), id)
     .execute();
 }
 
@@ -225,7 +236,8 @@ export async function towerStats(sinceMinutes = 1440) {
         MAX(actor_id) AS actor_id,
         COUNT(*) AS total_changes,
         SUM(CASE WHEN verdict IN ('YELLOW','RED','BLACK') THEN 1 ELSE 0 END) AS violations,
-        MAX(ts) AS last_ts
+        MAX(ts) AS last_ts,
+        MAX(CASE WHEN attribution_source = 'demo' THEN 1 ELSE 0 END) AS simulated
       FROM agent_events
       WHERE ts >= ?
       GROUP BY COALESCE(agent_name, actor_id)

@@ -154,6 +154,19 @@
   transform: scale(0.96);
 }
 
+.pw-textarea {
+  display: block;
+  box-sizing: border-box;
+  width: 100%;
+  margin-top: 4px;
+  padding: 8px;
+  font: inherit;
+  color: var(--ds-text);
+  background-color: var(--ds-background-input);
+  border: 1px solid var(--ds-border-input);
+  border-radius: var(--ds-radius-small, 3px);
+}
+
 .pw-live-dot {
   width: 8px;
   height: 8px;

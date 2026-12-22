@@ -7,6 +7,7 @@ export {
   aPreflight,
   aGovernedUpdate,
   aListApprovals,
+  aCheckApproval,
   aRevertChange,
   aBlackFlag,
   aExplainIncident,

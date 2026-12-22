@@ -11,10 +11,11 @@ export function FlagBanner({
   heldCount,
   violationCount,
   eventCount,
-  lagSeconds,
+  lastEventAge,
   isAdmin,
   blackFlagAll,
   busyDemo,
+  hasDemo,
   onToggleBlackFlagAll,
   onExportCsv,
   onRunDemo,
@@ -48,14 +49,14 @@ export function FlagBanner({
                 {blackFlagAll ? 'Lift Red Flag' : 'Black Flag All'}
               </Button>
             )}
-            {isAdmin && (
+            {isAdmin && !hasDemo && (
               <Button appearance="subtle" isDisabled={busyDemo} onClick={onRunDemo}>
                 {busyDemo ? 'Seeding...' : 'Seed demo'}
               </Button>
             )}
-            {isAdmin && eventCount > 0 && (
+            {isAdmin && hasDemo && (
               <Button appearance="subtle" isDisabled={busyDemo} onClick={onResetDemo}>
-                Reset
+                {busyDemo ? 'Resetting...' : 'Reset demo'}
               </Button>
             )}
           </ButtonGroup>
@@ -68,7 +69,7 @@ export function FlagBanner({
               <span className="pw-live-dot" aria-hidden="true" />
               <Text weight="bold">{sessionLabel}</Text>
               <Text size="small" color="color.text.subtle" className="pw-tabular">
-                {eventCount === 0 ? 'IDLE' : `LAST ${lagSeconds}s ago`}
+                {eventCount === 0 ? 'IDLE' : `LAST ${lastEventAge} ago`}
               </Text>
             </Inline>
           </div>
@@ -96,7 +97,7 @@ export function FlagBanner({
             title={blackFlagAll ? 'Site-wide Red Flag active' : 'Red Flag: Suspended agent detected'}
           >
             <Text>
-              Suspended agents are denied Pit Lane writes and workflow transitions; Track Watch changes are queued for auto-revert.
+              Suspended agents are denied Pit Lane writes. Their direct edits are undone after they land, where Jira allows it.
             </Text>
           </SectionMessage>
         )}

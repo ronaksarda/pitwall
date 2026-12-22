@@ -29,10 +29,15 @@ export function FlagBadge({ flag = 'GREEN', pulse = false }) {
   );
 }
 
-const OUTCOME_LABEL = { held: 'Held', denied: 'Denied', blocked: 'Blocked', revert_failed: 'Auto-revert failed' };
+const OUTCOME_LABEL = { held: 'Held', denied: 'Denied', blocked: 'Blocked', kept: 'Not undone', revert_failed: 'Auto-revert failed' };
 
 export function OutcomeLozenge({ ev }) {
   if (ev.reverted) return <Lozenge appearance="success">Reverted</Lozenge>;
   const label = OUTCOME_LABEL[ev.outcome];
   return label ? <Lozenge appearance={ev.outcome === 'revert_failed' ? 'removed' : 'default'}>{label}</Lozenge> : null;
+}
+
+// Demo agents: their edits are real Jira writes, the agents are not
+export function SimulatedLozenge({ show }) {
+  return show ? <Lozenge appearance="new">Simulated</Lozenge> : null;
 }

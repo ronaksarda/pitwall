@@ -51,7 +51,7 @@ export function TelemetryChart({ events = [] }) {
     >
       <Inline spread="space-between" alignBlock="center">
         <Heading size="xsmall">
-          {use24h ? 'Agent edits per hour (last 24h)' : 'Agent edits per 2.5m bin (last 60m)'}
+          {use24h ? 'Changes shown below, per hour' : 'Changes shown below, per 2.5 min'}
         </Heading>
         <Text size="small" color="color.text.subtle" className="pw-tabular">
           Peak {maxTotal}

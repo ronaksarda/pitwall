@@ -5,6 +5,7 @@ import ForgeReconciler, {
   Inline,
   Lozenge,
   Button,
+  Textfield,
   SectionMessage,
   Spinner,
   useProductContext,
@@ -18,7 +19,7 @@ const VERDICT_APPEARANCE = {
   BLACK: 'default',
 };
 
-const OUTCOME_LABEL = { held: 'Held', denied: 'Denied', blocked: 'Blocked', revert_failed: 'Auto-revert failed' };
+const OUTCOME_LABEL = { held: 'Held', denied: 'Denied', blocked: 'Blocked', kept: 'Not undone', revert_failed: 'Auto-revert failed' };
 
 function formatAgo(ts) {
   if (!ts) return '';
@@ -35,6 +36,9 @@ const IssuePanel = () => {
   const [events, setEvents] = useState(null);
   const [holds, setHolds] = useState([]);
   const [error, setError] = useState(null);
+  const [notice, setNotice] = useState(null);
+  const [denying, setDenying] = useState(null);
+  const [denyReason, setDenyReason] = useState('');
   const [busyId, setBusyId] = useState(null);
   const [showAll, setShowAll] = useState(false);
 
@@ -60,10 +64,12 @@ const IssuePanel = () => {
 
   const handleRevert = async (eventId) => {
     setBusyId(eventId);
+    setNotice(null);
     try {
       const res = await invoke('revert', { eventId });
       await load();
-      if (res?.status !== 'REVERTED') setError(res?.message || `Not reverted: ${res?.status}`);
+      if (res?.status === 'REVERTED') setNotice(`Reverted ${res.field} on ${res.issueKey}.`);
+      else setError(res?.message || `Not reverted: ${res?.status}`);
     } catch (err) {
       setError(err?.message || 'Revert failed.');
     } finally {
@@ -71,11 +77,15 @@ const IssuePanel = () => {
     }
   };
 
-  const handleDecide = async (approvalId, decision) => {
+  const handleDecide = async (approvalId, decision, reason) => {
     setBusyId(approvalId);
+    setNotice(null);
     try {
-      await invoke('decide', { approvalId, decision });
+      const res = await invoke('decide', { approvalId, decision, reason });
+      setDenying(null);
+      setDenyReason('');
       await load();
+      setNotice(res?.note || (decision === 'approve' ? 'Approved and written to Jira.' : 'Denied.'));
     } catch (err) {
       setError(err?.message || 'Approval action failed.');
     } finally {
@@ -103,6 +113,12 @@ const IssuePanel = () => {
         </SectionMessage>
       )}
 
+      {notice && (
+        <SectionMessage appearance="information">
+          <Text>{notice}</Text>
+        </SectionMessage>
+      )}
+
       {holds.map((h) => (
         <SectionMessage key={h.id} appearance="warning" title={`Pit Lane Hold: ${h.proposal?.field}`}>
           <Stack space="space.075">
@@ -113,10 +129,24 @@ const IssuePanel = () => {
               <Button appearance="primary" spacing="compact" isDisabled={busyId === h.id} onClick={() => handleDecide(h.id, 'approve')}>
                 Approve
               </Button>
-              <Button appearance="subtle" spacing="compact" isDisabled={busyId === h.id} onClick={() => handleDecide(h.id, 'deny')}>
+              <Button appearance="subtle" spacing="compact" isDisabled={busyId === h.id} onClick={() => setDenying(denying === h.id ? null : h.id)}>
                 Deny
               </Button>
             </Inline>
+            {denying === h.id && (
+              <Inline space="space.100" alignBlock="center">
+                <Textfield
+                  aria-label="Reason for denying (optional, the agent can read it)"
+                  placeholder="Reason (optional, the agent can read it)"
+                  maxLength={500}
+                  value={denyReason}
+                  onChange={(e) => setDenyReason(e.target.value)}
+                />
+                <Button appearance="danger" spacing="compact" isDisabled={busyId === h.id} onClick={() => handleDecide(h.id, 'deny', denyReason)}>
+                  Confirm deny
+                </Button>
+              </Inline>
+            )}
           </Stack>
         </SectionMessage>
       ))}
@@ -133,6 +163,7 @@ const IssuePanel = () => {
                   {ev.lane === 'pitlane' ? 'PIT' : 'TRK'}
                 </Lozenge>
                 <Text weight="medium">{ev.agent_name || ev.actor_id}</Text>
+                {ev.attribution_source === 'demo' && <Lozenge appearance="new">Simulated</Lozenge>}
                 <Text>{ev.field_id}</Text>
                 <Text>{formatAgo(ev.ts)}</Text>
                 {Boolean(ev.reverted) && <Lozenge appearance="success">Reverted</Lozenge>}
@@ -144,7 +175,7 @@ const IssuePanel = () => {
                 {ev.from_str ?? ev.from_val ?? '(empty)'} to {ev.to_str ?? ev.to_val ?? '(empty)'}
               </Text>
             </Stack>
-            {!ev.reverted && ['applied', 'revert_failed'].includes(ev.outcome) && ev.verdict !== 'GREEN' && (
+            {!ev.reverted && !['held', 'denied', 'blocked'].includes(ev.outcome) && ev.verdict !== 'GREEN' && (
               <Button
                 appearance="subtle"
                 spacing="compact"

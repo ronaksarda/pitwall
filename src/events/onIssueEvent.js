@@ -48,7 +48,6 @@ export async function processIssueEvent(event, { lane = 'trackwatch', bypassTrac
     await kv.set(`registry:${actor.actor_id}`, {
       displayName: actor.agent_name || actor.actor_id,
       teamColor: '#0052CC',
-      trust: 'rookie',
       kind: 'app',
       autoRegistered: true,
     });
@@ -64,13 +63,14 @@ export async function processIssueEvent(event, { lane = 'trackwatch', bypassTrac
   const isHuman = actor.actor_kind === 'human';
   const names = agentNames(registry, registry[actor.actor_id] ? actor.actor_id : agentKey);
   if (!names.includes(actor.actor_id)) names.push(actor.actor_id);
-  let flag = isHuman ? null : await getFlag(names);
-  const byWindow = isHuman ? {} : await countByWindow(policies, names, ts, flag?.since);
+  const flag = isHuman ? null : await getFlag(names);
+  const byWindow = isHuman ? {} : await countByWindow(policies, names, ts, { restoredAt: flag?.since, lane: 'trackwatch' });
 
   // shortcut: two copies delivered at the same instant can both pass, add a unique key if that is ever seen
   const changelogIdOf = (fieldId) => (event?.changelog?.id ? `${event.changelog.id}:${fieldId}` : null);
   const logged = await loggedChangelogIds(items.map((it) => changelogIdOf(it.fieldId || it.field || 'issue')).filter(Boolean));
   const createdIds = [];
+  let rateLimitReason = null;
 
   for (let i = 0; i < items.length; i += 1) {
     const item = items[i];
@@ -127,13 +127,17 @@ export async function processIssueEvent(event, { lane = 'trackwatch', bypassTrac
     await insertEvent(row);
     createdIds.push(row.id);
 
-    if (evalRes.action === 'REVERT' || evalRes.verdict === 'BLACK') {
+    if (isRateLimitBlack(evalRes)) {
+      rateLimitReason = evalRes.reasons.join('; ');
+    } else if (evalRes.action === 'REVERT' || evalRes.verdict === 'BLACK') {
       await revertQueue.push({ body: { type: 'revert', eventId: row.id, issueKey, by: 'pitwall-auto' } });
     }
-    if (isRateLimitBlack(evalRes)) {
-      flag = await blackFlag({ agentName: names[0], reason: evalRes.reasons.join('; ') }, { accountId: 'pitwall-auto' }, { skipPermCheck: true });
-    }
     await publishFeedEvent({ id: row.id, verdict: evalRes.verdict, issueKey });
+  }
+
+  // After every row is logged, so one sweep covers them all. Re-read: a parallel event may have flagged it already
+  if (rateLimitReason && (await getFlag(names))?.state !== 'BLACK') {
+    await blackFlag({ agentName: names[0], reason: rateLimitReason }, { accountId: 'pitwall-auto' }, { skipPermCheck: true });
   }
 
   return { skipped: false, createdIds };

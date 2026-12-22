@@ -16,6 +16,10 @@ function pickHigherAction(current, next) {
   return ACTION_RANK[next] > ACTION_RANK[current] ? next : current;
 }
 
+export function isDenied({ verdict, action }) {
+  return verdict === 'RED' || verdict === 'BLACK' || action === 'DENY';
+}
+
 export function rateWindow(rule) {
   return Number(rule.windowMinutes) > 0 ? Number(rule.windowMinutes) : 1;
 }

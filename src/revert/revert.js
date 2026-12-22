@@ -111,7 +111,7 @@ export async function executeRevert(eventId, byAccountId, deps) {
   const liveVal = extractLiveFieldValue(row.field_id, issue?.fields);
   const expectedVal = ['labels', 'summary'].includes(row.field_id) ? row.to_str ?? row.to_val : row.to_val ?? row.to_str;
   if (String(liveVal ?? '') !== String(expectedVal ?? '')) {
-    return { status: 'manual', message: `Manual revert needed: ${row.field_id} changed since agent edit` };
+    return { status: 'manual', message: `Manual revert needed: ${row.field_id} changed since agent edit`, reason: 'changed since' };
   }
 
   let chosenTransition = null;

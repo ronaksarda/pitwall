@@ -1,7 +1,5 @@
 import { logError } from '../log.js';
 
-const SIM_TRACE_RE = /^pitwall-sim-([a-zA-Z0-9_-]+)-[a-f0-9-]+$/i;
-
 /**
  * Resolve who caused a Jira event using 3 ordered signals.
  */
@@ -10,21 +8,9 @@ export async function resolveActor(event, deps) {
   const trace = event?.webhookTraceValue || '';
   const actorId = event?.atlassianId || 'unknown';
 
-  // Signal 1: Trace routing
-  if (trace.startsWith('pitwall-revert-') || trace.startsWith('pitwall-pitlane-')) {
+  // Signal 1: Pit Wall's own writes, already logged where they were made
+  if (trace.startsWith('pitwall-')) {
     return { skip: true, attribution_source: 'trace' };
-  }
-  if (trace.startsWith('pitwall-sim-')) {
-    const match = trace.match(SIM_TRACE_RE);
-    const agentName = match ? match[1] : trace.replace('pitwall-sim-', '').split('-')[0];
-    return {
-      skip: false,
-      actor_id: actorId,
-      actor_kind: 'app',
-      agent_name: agentName || 'release-bot',
-      on_behalf_of: null,
-      attribution_source: 'demo',
-    };
   }
 
   // Signal 2: Agent registry

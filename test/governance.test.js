@@ -11,7 +11,6 @@ const { agentGate } = await import('../src/validator/agentTransition.js');
 const { processIssueEvent, onIssueEvent } = await import('../src/events/onIssueEvent.js');
 const { revertConsumer } = await import('../src/events/revertConsumer.js');
 const { generateStewardReport } = await import('../src/llm/stewardReport.js');
-const { runDemoScene } = await import('../src/demo/seed.js');
 const { DEFAULT_POLICIES } = await import('../src/policy/defaults.js');
 const app = await import('../src/index.js');
 
@@ -26,7 +25,7 @@ const consent = () => Object.assign(new Error('Authentication Required'), { name
 beforeEach(async () => {
   reset();
   await sqlStore.runMigrations();
-  state.kv.set('registry:bot', { displayName: 'Rovo Triage Agent', kind: 'pitlane' });
+  state.kv.set('registry:bot', { displayName: 'Rovo Triage Agent' });
   state.issues['PW-1'] = {
     summary: 'Old',
     priority: { id: '3', name: 'Medium' },
@@ -298,26 +297,6 @@ describe('10: listing', () => {
     for (let i = 0; i < 230; i += 1) state.kv.set(`flag:a${i}`, { state: 'BLACK' });
     assert.equal(Object.keys(await getAllFlags()).length, 230);
   });
-
-  it('demo seeding works without the caller holding Edit permission', async () => {
-    state.canEdit = false;
-    const { results } = await runDemoScene('all', ctx);
-    assert.match(results.find((r) => r.scene === 2).status, /^HELD_FOR_APPROVAL/);
-    const demo = rows().filter((r) => r.lane === 'pitlane');
-    assert.deepEqual(demo.map((r) => r.outcome).sort(), ['applied', 'applied', 'held']);
-    assert.ok(demo.every((r) => r.attribution_source === 'demo'));
-    assert.equal(rows().filter((r) => r.reverted).length, 8);
-    assert.equal((await getAllFlags())['release-bot'].state, 'BLACK');
-  });
-
-  it('demo reset clears demo approvals and leaves real ones alone', async () => {
-    const held = await update('priority', 'Highest');
-    const input = { agentName: 'bot', issueKey: 'PW-1', field: 'priority', newValue: '1' };
-    await governedUpdate(input, {}, { attributionSource: 'demo', skipPermCheck: true });
-    assert.equal((await listPendingApprovals()).length, 2);
-    await runDemoScene('reset', ctx);
-    assert.deepEqual((await listPendingApprovals()).map((a) => a.id), [held.approvalId]);
-  });
 });
 
 describe('11, 14, 15: agentGate', () => {
@@ -399,9 +378,16 @@ describe('12: rate limit', () => {
     assert.equal((await update('summary', 'y')).status, 'APPLIED');
   });
 
-  it('pit lane BLACK also sets the flag', async () => {
+  it('Pit Lane BLACK only denies, unless the agent is bound to the calling account', async () => {
     await savePolicies([{ id: 'r', type: 'rate_limit', enabled: true, limit: 1, windowMinutes: 1, action: 'HOLD' }]);
-    for (const v of ['a', 'b', 'c']) await update('summary', v);
+    const burst = async (tag) => { for (const v of 'abc') await update('summary', tag + v); };
+    await burst('x');
+    assert.equal(rows().at(-1).outcome, 'denied');
+    assert.deepEqual([await getAllFlags(), state.queue], [{}, []]);
+    await event(); // the real agent's first direct edit is not judged by what others sent in its name
+    assert.equal(rows().filter((r) => r.lane === 'trackwatch')[0].verdict, 'GREEN');
+    state.kv.set('registry:bot', { displayName: 'Rovo Triage Agent', allowedAccountId: 'requester' });
+    await burst('y');
     assert.equal((await getAllFlags()).bot.state, 'BLACK');
   });
 });
@@ -416,8 +402,8 @@ describe('13: failures are visible', () => {
     assert.match(state.logs.join(), /PW-1.*503/);
     state.readError = null;
     await sqlStore.setOutcome(createdIds[0], 'applied');
-    await revertConsumer({ body: { eventId: createdIds[0] } }); // live value differs: manual
-    assert.equal(rows()[0].outcome, 'revert_failed');
+    await revertConsumer({ body: { eventId: createdIds[0] } }); // live value differs
+    assert.equal(rows()[0].outcome, 'kept');
     state.issues['PW-1'].duedate = '2026-01-01';
     assert.equal((await revert(createdIds[0])).status, 'REVERTED');
   });
@@ -467,5 +453,289 @@ describe('17: steward report', () => {
     state.chat = async () => { throw new Error('llm down'); };
     assert.equal((await generateStewardReport()).source, 'template');
     assert.match(state.logs.join(), /llm down/);
+  });
+});
+
+const drain = async () => { while (state.queue.length) await revertConsumer({ body: state.queue.shift() }); };
+const agentEdit = async (over, item) => {
+  state.users['app-1'] = { accountType: 'app', displayName: 'AutoBot' };
+  return (await onIssueEvent(edit(over, item))).createdIds;
+};
+
+describe('deleted issues', () => {
+  it('are shown to Jira admins only', async () => {
+    await agentEdit({ eventType: 'avi:jira:deleted:issue', issue: { key: 'GONE-1' }, changelog: undefined });
+    state.visible = [];
+    assert.equal((await app.resolver('getFeed')).events.length, 1);
+    state.isAdmin = false;
+    assert.equal((await app.resolver('getFeed')).events.length, 0);
+    state.isAdmin = true;
+    state.userError = consent();
+    state.appCheck = [];
+    assert.equal((await app.aQueryActivity({}, actionCtx)).events.length, 0);
+  });
+});
+
+describe('undo receipt', () => {
+  it('undoes direct edits only, counts them and says why the rest was kept', async () => {
+    for (const key of ['PW-2', 'PW-3']) state.issues[key] = structuredClone(state.issues['PW-1']);
+    state.issues['PW-1'].duedate = '2026-01-01';
+    await agentEdit();
+    await agentEdit({ issue: { key: 'PW-2' } });
+    await agentEdit({}, { fieldId: 'description' });
+    const asBot = { agentName: 'AutoBot', issueKey: 'PW-3' };
+    await update('summary', 'Clean', asBot);
+    const held = await update('priority', 'Highest', asBot);
+    await decideApproval({ approvalId: held.approvalId, decision: 'approve' }, approver);
+    state.users.boss = { displayName: 'Boss' };
+    await blackFlag({ agentName: 'AutoBot' }, { accountId: 'boss' });
+    await drain();
+
+    const { receipt } = await app.resolver('getAgent', { agentKey: 'AutoBot' });
+    assert.equal(receipt.reverted, 1);
+    assert.equal(receipt.by, 'Boss');
+    assert.match(receipt.summary, /^1 undone, 4 kept: /);
+    assert.deepEqual(receipt.kept.map((k) => `${k.issueKey} ${k.reason}`).sort(), [
+      'PW-1 cannot be undone', 'PW-2 changed since', 'PW-3 approved by a person', 'PW-3 passed policy in Pit Lane',
+    ]);
+    assert.equal(state.issues['PW-1'].duedate, null);
+    assert.equal(state.issues['PW-3'].priority.name, 'Highest');
+    assert.equal(state.issues['PW-3'].summary, 'Clean');
+
+    state.visible = ['PW-1'];
+    const seen = (await app.resolver('getTower')).receipt;
+    assert.deepEqual(seen.kept.map((k) => k.issueKey), ['PW-1']);
+    assert.match(seen.summary, /4 kept/);
+  });
+
+  it('sweeps every row, not only the first page', async () => {
+    for (let i = 0; i < 510; i += 1) {
+      await sqlStore.insertEvent({ id: `e${i}`, ts: Date.now(), actor_id: 'bot', actor_kind: 'app', agent_name: 'bot', lane: 'trackwatch', issue_key: 'PW-1', project_key: 'PW', event_type: 'update', field_id: 'description', verdict: 'GREEN' });
+    }
+    await blackFlag({ agentName: 'bot' }, ctx);
+    await drain();
+    assert.equal((await app.resolver('getTower')).receipt.keptCount, 510);
+  });
+
+  it('a late failure cannot overwrite a revert that already happened', async () => {
+    const { eventId } = await update('summary', 'x');
+    await sqlStore.markReverted(eventId, 'h', 1);
+    await sqlStore.setOutcome(eventId, 'revert_failed');
+    assert.equal(rows()[0].outcome, 'applied');
+  });
+});
+
+describe('approving for a suspended agent', () => {
+  it('is refused under a black flag or Black Flag All, but can be denied', async () => {
+    const { approvalId } = await update('priority', 'Highest');
+    const decide = (decision) => decideApproval({ approvalId, decision }, approver);
+    await blackFlag({ agentName: 'bot' }, ctx);
+    await assert.rejects(decide('approve'), /suspended/);
+    await restoreAgent({ agentName: 'bot' }, ctx);
+    state.kv.set('settings', { blackFlagAll: true });
+    await assert.rejects(decide('approve'), /suspended/);
+    assert.equal(state.writes.length, 0);
+    assert.equal((await decide('deny')).status, 'denied');
+  });
+});
+
+describe('what Jira holds differs from the request', () => {
+  it('is reported for a direct write and for an approval, and logged without contents', async () => {
+    state.afterWrite = (issue) => { issue.summary = 'Rewritten'; issue.priority = { id: '3', name: 'Medium' }; };
+    const res = await update('summary', 'Wanted');
+    assert.equal(res.status, 'APPLIED_DIFFERENT');
+    assert.match(res.message, /Rewritten/);
+    assert.equal(rows()[0].outcome, 'applied');
+    assert.match(rows()[0].reasons, /differs/);
+    const held = await update('priority', 'Highest');
+    const decided = await decideApproval({ approvalId: held.approvalId, decision: 'approve' }, approver);
+    assert.match(decided.note, /Medium/);
+    assert.match((await sqlStore.getEventById(held.eventId)).reasons, /differs/);
+    assert.match(state.logs.join(), /PW-1/);
+    assert.ok(!/Rewritten|Wanted/.test(state.logs.join()));
+  });
+
+  it('is not claimed when only the spelling differs', async () => {
+    await noGuards();
+    for (const [field, value] of [['priority', 'highest'], ['priority', '3'], ['labels', 'b, a'], ['status', 'in progress'], ['summary', ' Trimmed ']]) {
+      state.afterWrite = (issue) => { issue.summary = issue.summary.trim(); };
+      assert.equal((await update(field, field === 'priority' ? { [value === '3' ? 'id' : 'name']: value === '3' ? '3' : 'Highest' } : value)).status, 'APPLIED', field);
+    }
+  });
+
+  it('says so when the result could not be read back', async () => {
+    state.afterWrite = () => { state.readError = 500; };
+    assert.equal((await update('summary', 'x')).status, 'APPLIED_UNVERIFIED');
+  });
+});
+
+describe('demo', () => {
+  const run = (scene) => app.resolver('runDemo', { scene }, 'admin');
+
+  it('makes real writes on its own issues, logs each once, and the real sweep undoes them', async () => {
+    const untouched = structuredClone(state.issues['PW-1']);
+    const { message } = await run('all');
+    assert.match(message, /black-flagged/);
+    assert.equal(rows().filter((r) => r.agent_name === 'release-bot').length, 14);
+    assert.ok(rows().every((r) => r.attribution_source === 'demo'));
+    assert.deepEqual(state.queue.map((q) => q.type), ['sweep']);
+    for (const w of state.writes) {
+      assert.equal((await onIssueEvent(edit({ webhookTraceValue: w.trace, issue: { key: w.key } }))).skipped, true);
+    }
+    await drain();
+    const { receipt, rows: tower, hasDemo } = await app.resolver('getTower');
+    assert.equal(receipt.summary, '13 undone, 1 kept: changed since');
+    assert.ok(rows().every((r) => r.outcome !== 'revert_failed'));
+    assert.ok(hasDemo && tower.every((r) => r.simulated));
+    assert.deepEqual(state.issues['DEMO-2'].labels, []);
+    assert.deepEqual(state.issues['PW-1'], untouched);
+
+    const { held, violations } = await app.resolver('getQueue');
+    assert.equal(held.length, 1);
+    await app.resolver('decide', { approvalId: held[0].id, decision: 'approve' }, 'admin');
+    const manual = violations.find((v) => v.agent_name !== 'release-bot');
+    assert.equal((await app.resolver('revert', { eventId: manual.id }, 'admin')).status, 'REVERTED');
+    await assert.rejects(run('all'), /Reset/);
+  });
+
+  it('reset removes only demo records', async () => {
+    const real = await update('priority', 'Highest');
+    await savePolicies([{ id: 'custom', type: 'field_guard', enabled: true, fields: ['priority'], action: 'HOLD' }]);
+    await run('all');
+    await drain();
+    await run('reset');
+    assert.deepEqual(Object.keys(state.issues), ['PW-1']);
+    assert.deepEqual(rows().map((r) => r.id), [real.eventId]);
+    assert.deepEqual((await listPendingApprovals()).map((a) => a.id), [real.approvalId]);
+    assert.equal((await app.resolver('getPolicies')).policies[0].id, 'custom');
+    assert.deepEqual(await getAllFlags(), {});
+    const tower = await app.resolver('getTower');
+    assert.deepEqual([tower.receipt, tower.hasDemo], [null, false]);
+  });
+
+  it('says when issues cannot be created or deleted, and keeps the ones left on record', async () => {
+    state.createError = 400;
+    await assert.rejects(run('all'), /Could not create demo issues.*400/);
+    state.createError = null;
+    await run('all');
+    state.deleteError = 403;
+    await assert.rejects(run('reset'), /Could not delete DEMO-1/);
+    assert.equal((await app.resolver('getTower')).hasDemo, true);
+    state.deleteError = null;
+    await run('reset');
+    assert.equal(state.issues['DEMO-1'], undefined);
+  });
+
+  it('refuses to run over a real agent with the same name', async () => {
+    state.kv.set('registry:x', { displayName: 'release-bot' });
+    await assert.rejects(run('all'), /release-bot/);
+    assert.equal(state.issues['DEMO-1'], undefined);
+  });
+});
+
+describe('approval status for agents', () => {
+  const check = (approvalId, context = actionCtx) => app.aCheckApproval({ approvalId }, context);
+
+  it('returns the decision and reason to the requester', async () => {
+    const { approvalId } = await update('priority', 'Highest');
+    assert.equal((await check(approvalId)).status, 'pending');
+    await app.resolver('decide', { approvalId, decision: 'deny', reason: 'Not urgent' }, 'approver');
+    state.visible = [];
+    const res = await check(approvalId);
+    assert.deepEqual([res.status, res.reason], ['denied', 'Not urgent']);
+  });
+
+  it('hides it from others unless they can browse the issue', async () => {
+    const { approvalId } = await update('priority', 'Highest');
+    const other = { principal: { accountId: 'other' } };
+    assert.equal((await check(approvalId, other)).status, 'pending');
+    state.visible = [];
+    assert.equal((await check(approvalId, other)).status, 'NOT_FOUND');
+    assert.deepEqual(await check(approvalId, other), await check('nope', other));
+    assert.deepEqual(await check(approvalId, {}), await check('nope', {}));
+  });
+});
+
+describe('agent bound to an account', () => {
+  const register = (over) => app.resolver('saveRegistry', { agentKey: 'bot', displayName: 'Rovo Triage Agent', ...over });
+
+  it('denies another caller without blaming the bound agent', async () => {
+    await register({ allowedAccountId: ' someone ' });
+    for (let i = 0; i < 14; i += 1) assert.equal((await update('summary', `x${i}`)).status, 'DENIED');
+    assert.match((await app.aPreflight({ agentName: 'bot', issueKey: 'PW-1', field: 'summary' }, actionCtx)).summary, /would be denied/);
+    assert.equal(state.writes.length, 0);
+    assert.ok(rows().every((r) => r.agent_name === 'requester' && r.outcome === 'denied'));
+    assert.deepEqual(await getAllFlags(), {});
+    await register({}); // saving the name again keeps the binding
+    assert.equal((await update('summary', 'y')).status, 'DENIED');
+  });
+
+  it('allows the bound caller, who may not share a cached answer', async () => {
+    await register({ allowedAccountId: 'requester' });
+    assert.equal((await update('summary', 'y')).status, 'APPLIED');
+    const other = await governedUpdate({ agentName: 'bot', issueKey: 'PW-1', field: 'summary', newValue: 'y' }, { accountId: 'other' });
+    assert.equal(other.status, 'DENIED');
+  });
+});
+
+describe('auto-undo per rule', () => {
+  const rule = (action) => savePolicies([{ id: 'r', type: 'field_guard', enabled: true, fields: ['duedate'], severity: 'YELLOW', action }]);
+
+  it('REVERT undoes a direct edit and still holds in Pit Lane; HOLD only flags', async () => {
+    state.issues['PW-1'].duedate = '2026-01-01';
+    await rule('HOLD');
+    await agentEdit();
+    assert.equal(state.queue.length, 0);
+    await rule('REVERT');
+    await agentEdit();
+    await drain();
+    assert.equal(state.issues['PW-1'].duedate, null);
+    assert.equal((await update('duedate', '2026-02-02')).status, 'HELD_FOR_APPROVAL');
+  });
+
+  it('deleting the last policy does not bring the defaults back', async () => {
+    await rule('HOLD');
+    await app.resolver('deletePolicy', { id: 'r' });
+    assert.deepEqual((await app.resolver('getPolicies')).policies, []);
+  });
+});
+
+describe('rule replay', () => {
+  const replay = (rule) => app.resolver('replayRule', { rule: { id: 'r', enabled: true, ...rule } });
+
+  it('says what a rule would have done, changes nothing, and lists only visible issues', async () => {
+    state.issues['SEC-1'] = structuredClone(state.issues['PW-1']);
+    await agentEdit();
+    await agentEdit({ issue: { key: 'SEC-1' } });
+    await update('duedate', '2026-03-03');
+    const before = rows();
+    const guard = { type: 'field_guard', fields: ['duedate'], severity: 'YELLOW' };
+    const { samples, ...counts } = await replay({ ...guard, action: 'HOLD' });
+    assert.deepEqual(counts, { checked: 3, flagged: 2, undone: 0, held: 1, denied: 0 });
+    state.visible = ['PW-1'];
+    const undo = await replay({ ...guard, action: 'REVERT' });
+    assert.equal(undo.undone, 2);
+    assert.ok(undo.samples.length === 2 && undo.samples.every((r) => r.issueKey === 'PW-1'));
+    assert.deepEqual(rows(), before);
+    assert.equal(state.queue.length, 0);
+    state.isAdmin = false;
+    await assert.rejects(replay(guard), /Administrator/);
+  });
+
+  it('replays a rate limit over its own window', async () => {
+    for (let i = 0; i < 4; i += 1) await agentEdit();
+    const rate = { type: 'rate_limit', limit: 1, windowMinutes: 1, action: 'HOLD' };
+    const res = await replay(rate);
+    assert.deepEqual([res.flagged, res.undone], [1, 2]);
+    state.db.exec("UPDATE agent_events SET ts = ts - 600000 * (SELECT COUNT(*) FROM agent_events b WHERE b.id < agent_events.id)");
+    assert.deepEqual([(await replay(rate)).flagged, (await replay({ ...rate, windowMinutes: 60 })).undone], [0, 2]);
+  });
+});
+
+describe('agent deletions', () => {
+  it('are flagged, not queued for an undo Jira cannot do', async () => {
+    await agentEdit({ eventType: 'avi:jira:deleted:issue', issue: { key: 'GONE-1' }, changelog: undefined });
+    assert.equal(rows()[0].verdict, 'RED');
+    assert.equal(state.queue.length, 0);
   });
 });

@@ -6,7 +6,7 @@ import Button, { ButtonGroup } from '@atlaskit/button';
 import Lozenge from '@atlaskit/lozenge';
 import Modal, { ModalBody, ModalFooter, ModalHeader, ModalTitle } from '@atlaskit/modal-dialog';
 import { token } from '@atlaskit/tokens';
-import { FlagBadge, OutcomeLozenge } from './FlagBadge';
+import { FlagBadge, OutcomeLozenge, SimulatedLozenge } from './FlagBadge';
 
 function formatClock(ts) {
   if (!ts) return '-';
@@ -17,6 +17,8 @@ export function ReviewQueue({ queue = { held: [], violations: [], resolved: [] }
   const [tabIndex, setTabIndex] = useState(0);
   const [selectedIdx, setSelectedIdx] = useState(0);
   const [confirmEvent, setConfirmEvent] = useState(null);
+  const [denyItem, setDenyItem] = useState(null);
+  const [denyReason, setDenyReason] = useState('');
   const [busy, setBusy] = useState(false);
 
   const activeList =
@@ -29,6 +31,8 @@ export function ReviewQueue({ queue = { held: [], violations: [], resolved: [] }
   useEffect(() => {
     const onKey = (e) => {
       if (e.target && ['INPUT', 'TEXTAREA', 'SELECT'].includes(e.target.tagName)) return;
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
+      if ((confirmEvent || denyItem) && e.key !== 'Escape') return;
       if (e.key === 'j' || e.key === 'J') {
         setSelectedIdx((i) => Math.min(i + 1, Math.max(0, activeList.length - 1)));
       } else if (e.key === 'k' || e.key === 'K') {
@@ -36,16 +40,17 @@ export function ReviewQueue({ queue = { held: [], violations: [], resolved: [] }
       } else if ((e.key === 'a' || e.key === 'A') && tabIndex === 0 && activeList[selectedIdx]) {
         onDecide(activeList[selectedIdx].id, 'approve');
       } else if ((e.key === 'd' || e.key === 'D') && tabIndex === 0 && activeList[selectedIdx]) {
-        onDecide(activeList[selectedIdx].id, 'deny');
+        setDenyItem(activeList[selectedIdx]);
       } else if ((e.key === 'r' || e.key === 'R') && tabIndex === 1 && activeList[selectedIdx]) {
         setConfirmEvent(activeList[selectedIdx]);
       } else if (e.key === 'Escape') {
         setConfirmEvent(null);
+        setDenyItem(null);
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [activeList, selectedIdx, tabIndex, onDecide]);
+  }, [activeList, selectedIdx, tabIndex, onDecide, confirmEvent, denyItem]);
 
   const confirmRevert = async () => {
     if (!confirmEvent) return;
@@ -53,6 +58,17 @@ export function ReviewQueue({ queue = { held: [], violations: [], resolved: [] }
     try {
       await onRevert(confirmEvent);
       setConfirmEvent(null);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const confirmDeny = async () => {
+    setBusy(true);
+    try {
+      await onDecide(denyItem.id, 'deny', denyReason);
+      setDenyItem(null);
+      setDenyReason('');
     } finally {
       setBusy(false);
     }
@@ -106,6 +122,7 @@ export function ReviewQueue({ queue = { held: [], violations: [], resolved: [] }
                         <Stack space="space.050">
                           <Inline space="space.100" alignBlock="center">
                             <FlagBadge flag={item.verdict || 'YELLOW'} />
+                            <SimulatedLozenge show={item.attributionSource === 'demo'} />
                             <Text className="pw-tabular" weight="bold">{item.proposal?.issueKey}</Text>
                             <Text weight="medium">{item.proposal?.field}</Text>
                             <span className="pw-diff-from pw-tabular">
@@ -122,7 +139,7 @@ export function ReviewQueue({ queue = { held: [], violations: [], resolved: [] }
                           <Button className="pw-row-btn" appearance="primary" onClick={() => onDecide(item.id, 'approve')}>
                             Approve
                           </Button>
-                          <Button className="pw-row-btn" appearance="subtle" onClick={() => onDecide(item.id, 'deny')}>
+                          <Button className="pw-row-btn" appearance="subtle" onClick={() => setDenyItem(item)}>
                             Deny
                           </Button>
                         </ButtonGroup>
@@ -154,6 +171,7 @@ export function ReviewQueue({ queue = { held: [], violations: [], resolved: [] }
                         <Stack space="space.050">
                           <Inline space="space.100" alignBlock="center">
                             <FlagBadge flag={ev.verdict} />
+                            <SimulatedLozenge show={ev.attribution_source === 'demo'} />
                             <Text className="pw-tabular" weight="bold">{ev.issue_key}</Text>
                             <Text weight="medium">{ev.field_id}</Text>
                             <span className="pw-diff-from pw-tabular">
@@ -191,6 +209,7 @@ export function ReviewQueue({ queue = { held: [], violations: [], resolved: [] }
                       </Lozenge>
                       <Text className="pw-tabular" weight="semibold">{r.proposal?.issueKey || r.issue_key}</Text>
                       <Text>{r.proposal?.field || r.field_id}</Text>
+                      {(r.decisionReason || r.note) && <Text size="small">"{r.decisionReason || r.note}"</Text>}
                       <Text color="color.text.subtle">{r.proposal?.agentName || r.agent_name}</Text>
                       <Text size="small" color="color.text.subtle" className="pw-tabular">
                         {formatClock(r.decidedAt || r.reverted_at || r.ts)}
@@ -204,6 +223,29 @@ export function ReviewQueue({ queue = { held: [], violations: [], resolved: [] }
         </Tabs>
       </Stack>
 
+      {denyItem && (
+        <Modal onClose={() => setDenyItem(null)}>
+          <ModalHeader>
+            <ModalTitle>Deny this change to {denyItem.proposal?.issueKey}?</ModalTitle>
+          </ModalHeader>
+          <ModalBody>
+            <label htmlFor="pw-deny-reason">Reason (optional, the agent can read it)</label>
+            <textarea
+              id="pw-deny-reason"
+              className="pw-textarea"
+              rows={3}
+              maxLength={500}
+              value={denyReason}
+              onChange={(e) => setDenyReason(e.target.value)}
+            />
+          </ModalBody>
+          <ModalFooter>
+            <Button appearance="subtle" onClick={() => setDenyItem(null)}>Cancel</Button>
+            <Button appearance="danger" isDisabled={busy} onClick={confirmDeny}>{busy ? 'Denying...' : 'Deny'}</Button>
+          </ModalFooter>
+        </Modal>
+      )}
+
       {confirmEvent && (
         <Modal onClose={() => setConfirmEvent(null)}>
           <ModalHeader>
@@ -216,7 +258,7 @@ export function ReviewQueue({ queue = { held: [], violations: [], resolved: [] }
                 Restore: {confirmEvent.to_str ?? confirmEvent.to_val ?? '(empty)'} to {confirmEvent.from_str ?? confirmEvent.from_val ?? '(empty)'}
               </Text>
               <Text color="color.text.subtle">
-                Pit Wall checks that no human edited this field since the agent write.
+                Pit Wall leaves the field alone if it has changed since the agent's edit.
               </Text>
             </Stack>
           </ModalBody>

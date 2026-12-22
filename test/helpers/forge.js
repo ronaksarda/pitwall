@@ -12,7 +12,11 @@ export function reset() {
     sqlError: null,
     issues: {},
     statuses: { 1: 'To Do', 3: 'In Progress', 9: 'Done' },
-    priorities: { 1: 'Highest', 3: 'Medium' },
+    priorities: { 1: 'Highest', 2: 'High', 3: 'Medium' },
+    projects: [{ id: '1', key: 'DEMO', issueTypes: [{ id: '7', subtask: true }, { id: '8', subtask: false, hierarchyLevel: 0 }] }],
+    createError: null, // status returned by bulk create
+    deleteError: null, // status returned by issue delete
+    afterWrite: null, // (issue) => void, what Jira automation changes on top of a write
     users: {},
     readError: null,
     userError: null, // thrown by every asUser call
@@ -61,7 +65,16 @@ async function requestJira(asUser, url, opts = {}) {
     const keys = body.issueIdsOrKeys.filter((k) => !asUser || !state.visible || state.visible.includes(k));
     return reply(200, { issues: keys.map((key) => ({ id: String(idOf(key)), key })) });
   }
-  if (path === 'search/jql') return reply(200, { issues: Object.keys(state.issues).map((key) => ({ key })) });
+  if (path === 'project/search') return reply(200, { values: state.projects });
+  if (path === 'issue/bulk') {
+    if (state.createError) return reply(state.createError);
+    const issues = body.issueUpdates.map(({ fields }, i) => {
+      const key = `DEMO-${i + 1}`;
+      state.issues[key] = { summary: fields.summary, labels: [], priority: { id: '3', name: 'Medium' }, status: { id: '1', name: 'To Do' } };
+      return { id: String(idOf(key)), key };
+    });
+    return reply(201, { issues, errors: [] });
+  }
   if (path === 'user') {
     const user = state.users[params.get('accountId')];
     return user ? reply(200, user) : reply(500);
@@ -73,6 +86,11 @@ async function requestJira(asUser, url, opts = {}) {
   const m = path.match(/^issue\/([^/]+)(\/transitions)?$/);
   const issue = m && state.issues[m[1]];
   if (!issue) return reply(m ? 404 : 200, m ? undefined : {});
+  if (opts.method === 'DELETE') {
+    if (state.deleteError) return reply(state.deleteError);
+    delete state.issues[m[1]];
+    return reply(204);
+  }
   if (m[2] && !body) {
     return reply(200, { transitions: Object.entries(state.statuses).map(([id, name]) => ({ id: `t${id}`, to: { id, name } })) });
   }
@@ -86,6 +104,7 @@ async function requestJira(asUser, url, opts = {}) {
     Object.assign(issue, body.fields);
     if (body.fields.priority) issue.priority = byName(state.priorities, body.fields.priority);
   }
+  state.afterWrite?.(issue);
   return reply(204);
 }
 

@@ -32,20 +32,14 @@ describe('attribution.resolveActor', () => {
     assert.equal(res.skip, true);
   });
 
-  it('attributes pitwall-sim-<name>-* trace as demo app', async () => {
-    const res = await resolveActor(
-      { webhookTraceValue: 'pitwall-sim-release-bot-abc123', atlassianId: 'app-id' },
-      makeDeps()
-    );
-    assert.equal(res.skip, false);
-    assert.equal(res.actor_kind, 'app');
-    assert.equal(res.agent_name, 'release-bot');
-    assert.equal(res.attribution_source, 'demo');
+  it('skips pitwall-demo-* trace: the demo logs its own edits', async () => {
+    const res = await resolveActor({ webhookTraceValue: 'pitwall-demo-1', atlassianId: 'a1' }, makeDeps());
+    assert.equal(res.skip, true);
   });
 
   it('hits registry before accountType', async () => {
     const deps = makeDeps();
-    await deps.kv.set('registry:bot-1', { displayName: 'release-bot', trust: 'pro' });
+    await deps.kv.set('registry:bot-1', { displayName: 'release-bot', kind: 'app' });
     const res = await resolveActor({ atlassianId: 'bot-1' }, deps);
     assert.equal(res.actor_kind, 'app');
     assert.equal(res.agent_name, 'release-bot');

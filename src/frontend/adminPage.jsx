@@ -14,17 +14,21 @@ import ForgeReconciler, {
 } from '@forge/react';
 import { invoke } from '@forge/bridge';
 
+const FLAG_ONLY = { label: 'Direct edits: flag only', value: 'HOLD' };
+const UNDO = { label: 'Direct edits: undo automatically', value: 'REVERT' };
+
 const AdminPage = () => {
   const [policies, setPolicies] = useState([]);
   const [registry, setRegistry] = useState({});
   const [settings, setSettings] = useState({ blackFlagAll: false, logHumans: false });
   const [agentKey, setAgentKey] = useState('');
   const [displayName, setDisplayName] = useState('');
-  const [trust, setTrust] = useState({ label: 'rookie', value: 'rookie' });
+  const [allowedAccountId, setAllowedAccountId] = useState('');
   const [ruleId, setRuleId] = useState('');
   const [ruleName, setRuleName] = useState('');
   const [ruleType, setRuleType] = useState({ label: 'field_guard', value: 'field_guard' });
   const [ruleTarget, setRuleTarget] = useState('priority, assignee');
+  const [ruleAction, setRuleAction] = useState(FLAG_ONLY);
   const [ruleProjects, setRuleProjects] = useState('*');
   const [msg, setMsg] = useState(null);
 
@@ -47,6 +51,17 @@ const AdminPage = () => {
     load();
   }, []);
 
+  const toggleUndo = async (p) => {
+    const action = p.action === 'REVERT' ? 'HOLD' : 'REVERT';
+    try {
+      const res = await invoke('savePolicy', { id: p.id, action });
+      setPolicies(res?.policies || []);
+      setMsg({ type: 'success', text: `Direct edits that break "${p.name || p.id}" are now ${action === 'REVERT' ? 'undone automatically' : 'flagged only'}.` });
+    } catch (err) {
+      setMsg({ type: 'error', text: err?.message || 'Permission required to edit policies.' });
+    }
+  };
+
   const togglePolicy = async (p) => {
     try {
       const res = await invoke('savePolicy', { id: p.id, enabled: !p.enabled });
@@ -57,24 +72,41 @@ const AdminPage = () => {
     }
   };
 
-  const addPolicy = async () => {
+  const buildPolicy = () => {
     const id = ruleId.trim().toLowerCase().replace(/[^a-z0-9-]/g, '-');
-    if (!id) return;
     const type = ruleType?.value || 'field_guard';
     const projects = ruleProjects.split(',').map((s) => s.trim()).filter(Boolean);
     const items = ruleTarget.split(',').map((s) => s.trim()).filter(Boolean);
-    const policy = {
+    return {
       id,
       name: ruleName.trim() || id,
       type,
       enabled: true,
       match: { agents: ['*'], projects: projects.length ? projects : ['*'] },
-      action: type === 'project_scope' || type === 'bulk_delete_guard' ? 'REVERT' : 'HOLD',
+      action: type === 'bulk_delete_guard' ? 'HOLD' : ruleAction.value, // a deletion cannot be undone
       severity: type === 'project_scope' || type === 'bulk_delete_guard' ? 'RED' : 'YELLOW',
       ...(type === 'field_guard' ? { fields: items } : {}),
       ...(type === 'transition_guard' ? { statuses: items } : {}),
       ...(type === 'rate_limit' ? { limit: parseInt(ruleTarget, 10) || 6, windowMinutes: 1 } : {}),
     };
+  };
+
+  const replay = async (rule) => {
+    try {
+      const r = await invoke('replayRule', { rule });
+      const examples = r.samples.map((x) => `${x.issueKey} ${x.field} by ${x.agent} (${x.effect})`).join('; ');
+      setMsg({
+        type: 'success',
+        text: `Replay of "${rule.name || rule.id || 'new rule'}" over the latest ${r.checked} logged agent changes (7 days, 500 at most). Direct edits: ${r.flagged} flagged, ${r.undone} undone. Pit Lane: ${r.held} held, ${r.denied} denied. ${examples ? `Examples: ${examples}. ` : ''}Nothing was changed.`,
+      });
+    } catch (err) {
+      setMsg({ type: 'error', text: err?.message || 'Replay failed.' });
+    }
+  };
+
+  const addPolicy = async () => {
+    const policy = buildPolicy();
+    if (!policy.id) return;
     try {
       const res = await invoke('savePolicy', policy);
       setPolicies(res?.policies || []);
@@ -112,11 +144,12 @@ const AdminPage = () => {
       const res = await invoke('saveRegistry', {
         agentKey: agentKey.trim(),
         displayName: displayName.trim() || agentKey.trim(),
-        trust: trust?.value || 'rookie',
+        allowedAccountId: allowedAccountId.trim(),
       });
       setRegistry(res?.registry || {});
       setAgentKey('');
       setDisplayName('');
+      setAllowedAccountId('');
       setMsg({ type: 'success', text: 'Agent registered.' });
     } catch (err) {
       setMsg({ type: 'error', text: err?.message || 'Failed to register agent.' });
@@ -140,8 +173,14 @@ const AdminPage = () => {
       { key: 'type', content: p.type },
       { key: 'scope', content: (p.match?.projects || ['*']).join(', ') },
       { key: 'severity', content: <Lozenge appearance={p.severity === 'RED' ? 'removed' : 'moved'}>{p.severity}</Lozenge> },
-      { key: 'action', content: p.action },
+      {
+        key: 'action',
+        content: p.type === 'bulk_delete_guard'
+          ? 'Cannot be undone'
+          : <Toggle label={`Undo direct edits that break ${p.name || p.id}`} isChecked={p.action === 'REVERT'} onChange={() => toggleUndo(p)} />,
+      },
       { key: 'enabled', content: <Toggle isChecked={Boolean(p.enabled)} onChange={() => togglePolicy(p)} /> },
+      { key: 'replay', content: <Button appearance="subtle" spacing="compact" onClick={() => replay(p)}>Replay</Button> },
       { key: 'del', content: <Button appearance="subtle" spacing="compact" onClick={() => removePolicy(p.id)}>Delete</Button> },
     ],
   }));
@@ -151,7 +190,7 @@ const AdminPage = () => {
     cells: [
       { key: 'id', content: k },
       { key: 'name', content: v.displayName || k },
-      { key: 'trust', content: <Lozenge>{v.trust || 'rookie'}</Lozenge> },
+      { key: 'account', content: v.allowedAccountId || 'Any caller: name is self-declared' },
       { key: 'actions', content: <Button appearance="subtle" spacing="compact" onClick={() => removeAgent(k)}>Remove</Button> },
     ],
   }));
@@ -195,6 +234,7 @@ const AdminPage = () => {
 
       <Stack space="space.150">
         <Heading as="h2">Policies</Heading>
+        <Text>Pit Lane holds or denies a request that breaks a rule. For direct edits, choose per rule: flag them, or undo them automatically.</Text>
         <Inline space="space.100" alignBlock="end">
           <Textfield name="ruleId" placeholder="Rule ID (e.g. prod-lock)" value={ruleId} onChange={(e) => setRuleId(e.target.value)} />
           <Textfield name="ruleName" placeholder="Rule name" value={ruleName} onChange={(e) => setRuleName(e.target.value)} />
@@ -211,6 +251,8 @@ const AdminPage = () => {
           />
           <Textfield name="ruleProjects" placeholder="Projects (* or SCRUM,FIN)" value={ruleProjects} onChange={(e) => setRuleProjects(e.target.value)} />
           <Textfield name="ruleTarget" placeholder="Fields / Statuses / Rate N" value={ruleTarget} onChange={(e) => setRuleTarget(e.target.value)} />
+          <Select options={[FLAG_ONLY, UNDO]} value={ruleAction} onChange={setRuleAction} />
+          <Button onClick={() => replay(buildPolicy())}>Replay</Button>
           <Button appearance="primary" onClick={addPolicy}>Add / Update rule</Button>
         </Inline>
         <DynamicTable
@@ -220,8 +262,9 @@ const AdminPage = () => {
               { key: 'type', content: 'Type' },
               { key: 'scope', content: 'Projects' },
               { key: 'severity', content: 'Flag' },
-              { key: 'action', content: 'Action' },
+              { key: 'action', content: 'Auto-undo direct edits' },
               { key: 'enabled', content: 'Enabled' },
+              { key: 'replay', content: 'Try on past changes' },
               { key: 'del', content: '' },
             ],
           }}
@@ -231,18 +274,14 @@ const AdminPage = () => {
 
       <Stack space="space.150">
         <Heading as="h2">Agent Registry</Heading>
+        <Text>
+          In Pit Lane, an agent states its own name. Set the Atlassian account that may use a name, and any other caller is denied.
+          To clear it, remove the agent and register it again.
+        </Text>
         <Inline space="space.100" alignBlock="end">
           <Textfield name="agentKey" placeholder="AccountId or agent slug" value={agentKey} onChange={(e) => setAgentKey(e.target.value)} />
           <Textfield name="displayName" placeholder="Display name" value={displayName} onChange={(e) => setDisplayName(e.target.value)} />
-          <Select
-            options={[
-              { label: 'rookie', value: 'rookie' },
-              { label: 'pro', value: 'pro' },
-              { label: 'champion', value: 'champion' },
-            ]}
-            value={trust}
-            onChange={setTrust}
-          />
+          <Textfield name="allowedAccountId" placeholder="Allowed caller accountId (optional)" value={allowedAccountId} onChange={(e) => setAllowedAccountId(e.target.value)} />
           <Button appearance="primary" onClick={addAgent}>Register agent</Button>
         </Inline>
         <DynamicTable
@@ -250,7 +289,7 @@ const AdminPage = () => {
             cells: [
               { key: 'id', content: 'Key / AccountId' },
               { key: 'name', content: 'Display Name' },
-              { key: 'trust', content: 'Trust' },
+              { key: 'account', content: 'Allowed caller account' },
               { key: 'actions', content: '' },
             ],
           }}

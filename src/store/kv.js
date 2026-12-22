@@ -67,7 +67,7 @@ export function pickFlag(flags, names) {
 
 export async function getPolicies() {
   const stored = await kv.get('policies');
-  if (Array.isArray(stored) && stored.length > 0) return stored;
+  if (Array.isArray(stored)) return stored;
   await kv.set('policies', DEFAULT_POLICIES);
   return DEFAULT_POLICIES;
 }

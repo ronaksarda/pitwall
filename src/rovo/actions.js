@@ -57,15 +57,15 @@ export async function aQueryActivity(payload = {}, context = {}) {
   }
 }
 
-export async function aPreflight(payload = {}) {
+export async function aPreflight(payload = {}, context = {}) {
   try {
     if (!ALLOWED_FIELDS.has(payload.field)) {
       return { error: `Field "${payload.field}" not allowed`, summary: `Field "${payload.field}" not allowed` };
     }
-    const res = await preflightPolicy(payload);
+    const res = await preflightPolicy(payload, { accountId: callerId(context) });
     return {
       ...res,
-      summary: `${res.verdict}: ${res.wouldHold ? 'would hold for human approval' : 'would apply'} (${res.reasons.join('; ') || 'clean'})`,
+      summary: `${res.verdict}: ${res.wouldDeny ? 'would be denied' : res.wouldHold ? 'would hold for human approval' : 'would apply'} (${res.reasons.join('; ') || 'clean'})`,
     };
   } catch (err) {
     return safeError(err);
@@ -98,6 +98,29 @@ export async function aListApprovals(_payload = {}, context = {}) {
       approvals,
       count: approvals.length,
       summary: approvals.length === 0 ? 'No pending approvals.' : `${approvals.length} pending approval(s) in Race Control.`,
+    };
+  } catch (err) {
+    return safeError(err);
+  }
+}
+
+// Same answer for a missing request and one the caller may not see
+export async function aCheckApproval(payload = {}, context = {}) {
+  try {
+    const caller = callerId(context);
+    const approval = await kv.get(`approval:${payload.approvalId}`);
+    const mine = caller && approval?.requestedBy === caller;
+    const [found] = !approval || mine ? [approval] : await filterVisible([approval], (a) => a.proposal.issueKey, caller);
+    if (!found) return { status: 'NOT_FOUND', summary: 'No such request, or you cannot browse its issue.' };
+    const { status, proposal, decisionReason, note, decidedAt } = found;
+    return {
+      status,
+      issueKey: proposal.issueKey,
+      field: proposal.field,
+      reason: decisionReason || null,
+      note: note || null,
+      decidedAt,
+      summary: `${proposal.issueKey} ${proposal.field}: ${status}${note ? `. ${note}` : ''}`,
     };
   } catch (err) {
     return safeError(err);

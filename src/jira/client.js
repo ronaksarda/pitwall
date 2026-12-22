@@ -13,7 +13,7 @@ async function parseJson(res) {
 
 // The body can echo field values, so only safeMessage may be logged.
 function jiraError(op, issueKey, res, body) {
-  const safeMessage = `Jira ${op} ${issueKey} failed (${res.status})`;
+  const safeMessage = `Jira ${op}${issueKey ? ` ${issueKey}` : ''} failed (${res.status})`;
   return Object.assign(new Error(`${safeMessage}: ${JSON.stringify(body)}`), { safeMessage });
 }
 
@@ -78,13 +78,30 @@ export const jiraClient = {
     return parseJson(res);
   },
 
-  async searchIssues(jql, maxResults = 20) {
-    const res = await api.asApp().requestJira(
-      route`/rest/api/3/search/jql?jql=${jql}&maxResults=${maxResults}&fields=key,summary,priority,labels,status`
-    );
-    if (!res.ok) return [];
+  // As the user, so the demo lands in a project the admin can open
+  async searchProjects() {
+    const res = await api.asUser().requestJira(route`/rest/api/3/project/search?maxResults=20&expand=issueTypes`);
+    if (!res.ok) throw new Error(`Jira project search failed (${res.status})`);
+    return (await parseJson(res))?.values || [];
+  },
+
+  async createIssues(issueUpdates, trace) {
+    const res = await api.asApp().requestJira(route`/rest/api/3/issue/bulk`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Atlassian-Webhook-Trace': trace },
+      body: JSON.stringify({ issueUpdates }),
+    });
     const data = await parseJson(res);
-    return data?.issues || [];
+    if (!res.ok) throw jiraError('createIssues', null, res, data);
+    return (data?.issues || []).map((i) => i.key);
+  },
+
+  async deleteIssue(issueKey, trace) {
+    const res = await api.asApp().requestJira(route`/rest/api/3/issue/${issueKey}`, {
+      method: 'DELETE',
+      headers: { 'X-Atlassian-Webhook-Trace': trace },
+    });
+    if (!res.ok && res.status !== 404) throw jiraError('deleteIssue', issueKey, res, await parseJson(res));
   },
 
   async putIssue(issueKey, body, trace) {
@@ -136,12 +153,6 @@ export const jiraClient = {
     return parseJson(res);
   },
 
-  async searchUsers(query) {
-    const res = await api.asApp().requestJira(route`/rest/api/3/user/search?query=${query}&maxResults=5`);
-    if (!res.ok) return [];
-    return (await parseJson(res)) || [];
-  },
-
   // Pass accountId (from the Forge principal) for action calls, which may run without user consent.
   async checkPermission(permission, issueKey = null, accountId = null) {
     const q = issueKey
@@ -169,12 +180,18 @@ export const jiraClient = {
 };
 
 // Keep only the rows whose issue the viewer can browse. Any failure hides them all.
+// Nobody can browse a deleted issue, so Jira admins see its deletion row, which holds no field values.
 export async function filterVisible(rows, keyOf, accountId = null) {
   const keys = [...new Set(rows.map(keyOf).filter(Boolean))];
   if (keys.length === 0) return [];
   try {
     const visible = new Set(await jiraClient.visibleIssueKeys(keys, accountId));
-    return rows.filter((r) => visible.has(keyOf(r)));
+    const hiddenDelete = (r) => r.event_type === 'delete' && !visible.has(keyOf(r));
+    const isAdmin = rows.some(hiddenDelete) && (await jiraClient.checkPermission('ADMINISTER').catch((err) => {
+      logError('admin check', null, err);
+      return false;
+    }));
+    return rows.filter((r) => visible.has(keyOf(r)) || (isAdmin && hiddenDelete(r)));
   } catch (err) {
     if (isMissingConsent(err)) throw err;
     logError('visibility check', null, err);
