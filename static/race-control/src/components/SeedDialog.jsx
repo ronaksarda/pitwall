@@ -44,8 +44,8 @@ export function SeedDialog({ onSeed, onClose }) {
             </div>
           )}
           <Text>
-            This creates nine real issues titled "[Pit Wall demo] ..." and edits only those. Watchers and automation
-            rules in the project may react to them. Reset demo deletes them.
+            This creates nine real issues titled "[Pit Wall demo] ..." and edits only those. Some are assigned
+            to you, so Jira may notify you, and automation rules in the project may react to them. Reset demo deletes them.
           </Text>
         </Stack>
       </ModalBody>

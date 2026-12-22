@@ -7,6 +7,7 @@ const { governedUpdate, decideApproval, blackFlag, restoreAgent, listPendingAppr
 const { executeRevert } = await import('../src/revert/revert.js');
 const { kv, getAllFlags, savePolicies } = await import('../src/store/kv.js');
 const { jiraClient } = await import('../src/jira/client.js');
+const { isBlocks } = await import('../src/jira/facts.js');
 const { agentGate } = await import('../src/validator/agentTransition.js');
 const { processIssueEvent, onIssueEvent } = await import('../src/events/onIssueEvent.js');
 const { revertConsumer } = await import('../src/events/revertConsumer.js');
@@ -715,6 +716,15 @@ describe('work item facts', () => {
   });
 });
 
+describe('the Blocks link type', () => {
+  it('is known by its name or by both descriptions', () => {
+    const type = { name: 'Blocks', inward: 'is blocked by', outward: 'blocks' };
+    assert.ok(isBlocks(type) && isBlocks({ ...type, name: 'Dependency' }) && isBlocks({ ...type, outward: 'holds up' }));
+    assert.ok(!isBlocks({ ...type, name: 'Dependency', outward: 'holds up' }));
+    assert.ok(!isBlocks({ name: 'Relates', inward: 'relates to', outward: 'relates to' }) && !isBlocks(undefined));
+  });
+});
+
 describe('undo outcome', () => {
   it('a late failure cannot overwrite a revert that already happened', async () => {
     const { eventId } = await update('summary', 'x');
@@ -784,7 +794,15 @@ describe('demo', () => {
     assert.match((await demo()).message, /over its limit/);
     assert.equal(rows().filter((r) => r.agent_name === 'release-bot').length, 14);
     assert.ok(rows().every((r) => r.attribution_source === 'demo'));
-    assert.match(state.issues['DEMO-2'].summary, /auto-triaged/);
+    // Real consequences: bugs closed and lowered, some of them the admin's own or blocking other work
+    const botEdits = rows().filter((r) => r.agent_name === 'release-bot');
+    const count = (field) => botEdits.filter((r) => r.field_id === field).length;
+    assert.deepEqual([count('status'), count('priority'), count('labels'), count('summary')], [4, 4, 5, 1]);
+    assert.match((await demo()).message, /14 edits on 7 issues: 4 moved to Done, 4 priority changes, 5 label edits, 1 title edit\./);
+    assert.doesNotMatch((await demo()).message, /Skipped/);
+    assert.deepEqual([state.issues['DEMO-2'].status.name, state.issues['DEMO-2'].priority.name], ['Done', 'Low']);
+    assert.equal(state.issues['DEMO-2'].assignee.accountId, 'admin');
+    assert.equal(state.links.length, 3);
     for (const w of state.writes) {
       assert.equal((await onIssueEvent(edit({ webhookTraceValue: w.trace, issue: { key: w.key } }))).skipped, true);
     }
@@ -796,7 +814,8 @@ describe('demo', () => {
     const { receipt, rows: tower, hasDemo } = await app.resolver('getTower');
     assert.equal(receipt.summary, '13 undone, 1 kept: changed since');
     assert.ok(hasDemo && tower.every((r) => r.simulated));
-    assert.deepEqual(state.issues['DEMO-2'].labels, []);
+    assert.deepEqual([state.issues['DEMO-2'].status.name, state.issues['DEMO-2'].priority.name], ['To Do', 'Medium']);
+    assert.deepEqual(state.issues['DEMO-4'].labels, []);
     assert.deepEqual(state.issues['PW-1'], untouched);
 
     const { held, violations } = await app.resolver('getQueue');
@@ -805,6 +824,40 @@ describe('demo', () => {
     const manual = violations.find((v) => v.agent_name !== 'release-bot');
     assert.equal((await app.resolver('revert', { eventId: manual.id }, 'admin')).status, 'REVERTED');
     await assert.rejects(run('all'), /Reset/);
+  });
+
+  for (const [name, setup, skipped] of [
+    ['no Done status', () => { delete state.statuses[9]; }, /Skipped[^.]*: moving bugs to Done \(no such status can be reached\)\./],
+    ['no way back from Done', () => { state.deadEnds = ['9']; }, /moving bugs to Done \(the workflow has no way back\)\. DEMO-9 stays Done/],
+    ['no priority field', () => { state.rejectFields = ['priority']; }, /: changing priorities\./],
+    ['no link type', () => { state.linkTypes = []; }, /: blocking links\./],
+    ['not assignable', () => { state.rejectFields = ['assignee']; }, /: assigning issues to you\./],
+    ['none of these', () => {
+      delete state.statuses[9];
+      state.linkTypes = [];
+      state.rejectFields = ['assignee', 'priority'];
+    }, /assigning issues to you, blocking links, moving bugs to Done \(.*\), changing priorities\./],
+  ]) {
+    it(`goes on with ${name}, says so, and everything the agent did can be undone`, async () => {
+      setup();
+      await seed();
+      const { state: end, message } = await demo();
+      assert.equal(end, 'done', message);
+      assert.match(message, skipped);
+      assert.match(message, /14 edits.*over its limit/);
+      const seen = await preview('release-bot');
+      assert.deepEqual(seen.counts, { ...NOTHING, undo: 13, changed: 1 });
+      await confirm(seen.previewId);
+      await drain();
+      assert.equal((await app.resolver('getTower')).receipt.summary, '13 undone, 1 kept: changed since');
+    });
+  }
+
+  it('does not promise that nothing was undone when a rule undoes by itself', async () => {
+    await savePolicies(DEFAULT_POLICIES.map((p) => (p.type === 'transition_guard' ? { ...p, action: 'REVERT' } : p)));
+    await seed();
+    assert.match((await demo()).message, /undone automatically/);
+    assert.doesNotMatch((await demo()).message, /Nothing was undone/);
   });
 
   it('is for admins, in a project they can open', async () => {

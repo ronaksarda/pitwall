@@ -4,13 +4,15 @@ import { logError } from '../log.js';
 export const FACT_FIELDS = ['summary', 'status', 'assignee', 'fixVersions', 'issuelinks'];
 const MAX_LINKS = 500; // shortcut: 5 permission reads per call; past that links show as unknown, page them if sites need more
 
-// shortcut: matches Jira's standard "Blocks" link type; a renamed or translated type is not recognised
-function linkedKeys(fields, label) {
-  return (fields.issuelinks || [])
-    .map((l) => (l.outwardIssue && l.type?.outward?.toLowerCase() === label && l.outwardIssue.key)
-      || (l.inwardIssue && l.type?.inward?.toLowerCase() === label && l.inwardIssue.key))
-    .filter(Boolean);
+// shortcut: Jira gives link types no stable id, so the standard "Blocks" type is known by its name or by both
+// descriptions; with the name and a description changed or translated it is not recognised
+export function isBlocks(type) {
+  const is = (field, text) => type?.[field]?.toLowerCase() === text;
+  return is('name', 'blocks') || (is('outward', 'blocks') && is('inward', 'is blocked by'));
 }
+
+const linkedKeys = (fields, side) =>
+  (fields.issuelinks || []).filter((l) => isBlocks(l.type) && l[side]).map((l) => l[side].key);
 
 function release({ name, released, releaseDate }) {
   const overdue = !released && releaseDate && releaseDate < new Date().toISOString().slice(0, 10);
@@ -25,8 +27,8 @@ export async function describeIssues(issues) {
   const found = issues.map((i) => ({
     key: i.key,
     fields: i.fields,
-    blocks: linkedKeys(i.fields, 'blocks'),
-    blockedBy: linkedKeys(i.fields, 'is blocked by'),
+    blocks: linkedKeys(i.fields, 'outwardIssue'),
+    blockedBy: linkedKeys(i.fields, 'inwardIssue'),
   }));
   const links = [...new Set(found.flatMap((i) => [...i.blocks, ...i.blockedBy]))];
   let visible = links.length > MAX_LINKS ? null : new Set();

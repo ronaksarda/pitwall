@@ -278,10 +278,10 @@ resolver.define('deleteRegistry', async ({ payload }) => {
   return { registry: await getRegistryMap() };
 });
 
-resolver.define('runDemo', async ({ payload }) => {
+resolver.define('runDemo', async ({ payload, context }) => {
   const isAdmin = await jiraClient.checkPermission('ADMINISTER');
   if (!isAdmin) throw new Error('Jira Administrator permission required to run the demo.');
-  return runDemoScene(payload?.scene, payload?.projectId);
+  return runDemoScene(payload?.scene, payload?.projectId, context?.accountId);
 });
 
 resolver.define('demoProjects', async () => {

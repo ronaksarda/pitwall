@@ -141,6 +141,21 @@ export const jiraClient = {
     return true;
   },
 
+  async getLinkTypes() {
+    const res = await api.asApp().requestJira(route`/rest/api/3/issueLinkType`);
+    if (!res.ok) throw new Error(`Jira link types failed (${res.status})`);
+    return (await parseJson(res))?.issueLinkTypes || [];
+  },
+
+  async linkIssues(typeId, inwardKey, outwardKey, trace) {
+    const res = await api.asApp().requestJira(route`/rest/api/3/issueLink`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Atlassian-Webhook-Trace': trace },
+      body: JSON.stringify({ type: { id: typeId }, inwardIssue: { key: inwardKey }, outwardIssue: { key: outwardKey } }),
+    });
+    if (!res.ok) throw jiraError('linkIssues', inwardKey, res, await parseJson(res));
+  },
+
   async getStatusName(statusId) {
     const res = await api.asApp().requestJira(route`/rest/api/3/status/${statusId}`);
     if (!res.ok) throw new Error(`Jira getStatusName ${statusId} failed (${res.status})`);

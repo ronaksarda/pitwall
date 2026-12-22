@@ -13,8 +13,12 @@ export function reset() {
     sqlError: null,
     issues: {},
     statuses: { 1: 'To Do', 3: 'In Progress', 9: 'Done' },
-    priorities: { 1: 'Highest', 2: 'High', 3: 'Medium' },
+    priorities: { 1: 'Highest', 2: 'High', 3: 'Medium', 4: 'Low' },
     projects: [{ id: '1', key: 'DEMO', name: 'Demo project', issueTypes: [{ id: '7', subtask: true }, { id: '8', subtask: false, hierarchyLevel: 0 }] }],
+    linkTypes: [{ id: '10', name: 'Blocks', inward: 'is blocked by', outward: 'blocks' }],
+    links: [], // bodies of created issue links
+    rejectFields: [], // fields a PUT refuses, as when they are not on the edit screen
+    deadEnds: [], // status ids with no transition out
     createError: null, // status returned by bulk create
     deleteError: null, // status returned by issue delete
     afterWrite: null, // (issue) => void, what Jira automation changes on top of a write
@@ -76,6 +80,11 @@ async function requestJira(asUser, url, opts = {}) {
     });
     return reply(201, { issues, errors: [] });
   }
+  if (path === 'issueLinkType') return reply(200, { issueLinkTypes: state.linkTypes });
+  if (path === 'issueLink') {
+    state.links.push(body);
+    return reply(201);
+  }
   if (path === 'user') {
     const user = state.users[params.get('accountId')];
     return user ? reply(200, user) : reply(500);
@@ -92,10 +101,12 @@ async function requestJira(asUser, url, opts = {}) {
     delete state.issues[m[1]];
     return reply(204);
   }
+  if (m[2] && !body && state.deadEnds.includes(issue.status.id)) return reply(200, { transitions: [] });
   if (m[2] && !body) {
     return reply(200, { transitions: Object.entries(state.statuses).map(([id, name]) => ({ id: `t${id}`, to: { id, name } })) });
   }
   if (!body) return state.readError ? reply(state.readError) : reply(200, { key: m[1], fields: issue });
+  if (Object.keys(body.fields || {}).some((f) => state.rejectFields.includes(f))) return reply(400, { errors: {} });
   const trace = opts.headers['X-Atlassian-Webhook-Trace'];
   state.writes.push({ key: m[1], body, trace });
   if (m[2]) {

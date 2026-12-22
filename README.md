@@ -20,9 +20,9 @@ Approval gates only stop agents that use them. Pit Wall also records direct edit
 ## Five-minute test (no Rovo needed)
 You need to be a Jira admin, in a project where apps can create, edit and delete issues.
 
-1. Open **Apps -> Race Control**, click **Create the demo** (**Seed demo** if agent edits are already listed) and choose a project. It creates nine issues titled `[Pit Wall demo] ...` there and edits only those. The agents are labelled **Simulated**; the issues and edits are real. Wait for "The demo is ready".
-2. `release-bot` has bulk-edited seven issues, gone over the rate limit and is marked **Over limit**. Nothing is undone yet. In the banner, click **Rewind release-bot**. With the default rate limit the preview shows 13 edits that will be undone and 1 kept, because one summary was edited again afterwards.
-3. Click **Undo 13 edits** and wait for the receipt: `13 undone, 1 kept: changed since`. Open a demo issue and check its history.
+1. Open **Apps -> Race Control**, click **Create the demo** (**Seed demo** if agent edits are already listed) and choose a project. It creates nine issues titled `[Pit Wall demo] ...` there and edits only those. It assigns some to you and links some with "Blocks". The agents are labelled **Simulated**; the issues and edits are real, so Jira may send you notifications. Wait for "The demo is ready". The message says what each agent did, and what was skipped because the project does not allow it.
+2. `release-bot` has wrongly moved open bugs to Done, lowered priorities, and changed some labels and a title. With the default rules it is now marked **Over limit**, and nothing is undone yet. In the banner, click **Rewind release-bot**. The preview shows which of the changed issues are yours and which block other work. One title is kept, because it was edited again afterwards.
+3. Click the **Undo** button and wait for the receipt, which counts what was undone and what was kept. Open a demo issue and check its history.
 4. In **Review Queue -> Held**, approve the hold, or deny it with a reason. In **Needs review**, revert the change by `docs-writer`.
 5. Open **Stewards' Room**: Jira settings (gear icon) -> **Apps**, then **Stewards' Room** under **Apps** in the left sidebar. Click **Replay** on a rule, and switch **Auto-undo direct edits** on or off.
 6. Back in Race Control, click **Reset demo**. It deletes the demo issues and demo records, and leaves your rules and real approvals alone.
@@ -42,6 +42,7 @@ If your rate limit rule is changed or off, the demo says that `release-bot` was 
 - **Agent names in Pit Lane are self-declared**, unless an admin binds the name to one Atlassian account in Stewards' Room. A rate-limit breach under an unbound name is denied, but does not mark the agent Over limit.
 - **Direct edits are caught after they land.** Jira has no hook that runs before them, and its events can arrive minutes late.
 - **Not everything can be undone.** Description edits, comments and deletions cannot, nor can a status change with no transition back, a field whose old value Jira did not report, or a change that Jira logged in several parts, which can happen with fix versions.
+- **Blocking links are read from Jira's "Blocks" link type.** It is recognised by its name, or by its two descriptions ("blocks" and "is blocked by"). If both were changed or translated, blocking links are not shown.
 - **Rewind works on 300 direct edits at a time.** Use **Show older edits** for the rest. An older edit waits until the newer ones on the same field are undone. Work items you cannot browse are counted, not touched. It only knows edits Pit Wall has logged.
 - **Black-flag all** covers every app account, including Jira Automation and sync apps: each new direct edit is undone where possible. Earlier edits stay.
 - The workflow validator allows the transition if Pit Wall itself fails, so it cannot freeze your workflow.
