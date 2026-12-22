@@ -11,12 +11,31 @@ import ForgeReconciler, {
   Textfield,
   Button,
   Select,
+  Box,
+  Label,
+  xcss,
 } from '@forge/react';
 import { invoke } from '@forge/bridge';
 import { errorText } from './errors';
 
-const FLAG_ONLY = { label: 'Direct edits: flag only', value: 'HOLD' };
-const UNDO = { label: 'Direct edits: undo automatically', value: 'REVERT' };
+const FLAG_ONLY = { label: 'Flag it only', value: 'HOLD' };
+const UNDO = { label: 'Undo it automatically', value: 'REVERT' };
+
+// target: what the rule needs besides projects and agents, if anything
+const RULE_TYPES = [
+  { value: 'field_guard', label: 'Protect fields', target: 'Fields', example: 'priority, assignee' },
+  { value: 'project_scope', label: 'Allowed projects' },
+  { value: 'transition_guard', label: 'Guard status changes', target: 'Statuses', example: 'Done, Released' },
+  { value: 'rate_limit', label: 'Rate limit', target: 'Edits per minute', example: '6' },
+  { value: 'bulk_delete_guard', label: 'Flag deletes' },
+];
+
+const Field = ({ id, label, width, children }) => (
+  <Box xcss={xcss({ width })}>
+    <Label labelFor={id}>{label}</Label>
+    {children}
+  </Box>
+);
 
 const AdminPage = () => {
   const [policies, setPolicies] = useState([]);
@@ -27,8 +46,8 @@ const AdminPage = () => {
   const [allowedAccountId, setAllowedAccountId] = useState('');
   const [ruleId, setRuleId] = useState('');
   const [ruleName, setRuleName] = useState('');
-  const [ruleType, setRuleType] = useState({ label: 'field_guard', value: 'field_guard' });
-  const [ruleTarget, setRuleTarget] = useState('priority, assignee');
+  const [ruleType, setRuleType] = useState(RULE_TYPES[0]);
+  const [ruleTarget, setRuleTarget] = useState(RULE_TYPES[0].example);
   const [ruleAction, setRuleAction] = useState(FLAG_ONLY);
   const [ruleProjects, setRuleProjects] = useState('*');
   const [ruleAgents, setRuleAgents] = useState('*');
@@ -74,9 +93,16 @@ const AdminPage = () => {
     }
   };
 
+  // The old target means nothing to another type of rule
+  const changeType = ({ value }) => {
+    const type = RULE_TYPES.find((t) => t.value === value);
+    setRuleType(type);
+    setRuleTarget(type.example || '');
+  };
+
   const buildPolicy = () => {
     const id = ruleId.trim().toLowerCase().replace(/[^a-z0-9-]/g, '-');
-    const type = ruleType?.value || 'field_guard';
+    const type = ruleType.value;
     const list = (text) => text.split(',').map((s) => s.trim()).filter(Boolean);
     const projects = list(ruleProjects);
     const agents = list(ruleAgents);
@@ -206,7 +232,7 @@ const AdminPage = () => {
     key: p.id,
     cells: [
       { key: 'name', content: p.name || p.id },
-      { key: 'type', content: p.type },
+      { key: 'type', content: RULE_TYPES.find((t) => t.value === p.type)?.label || p.type },
       { key: 'agents', content: agentsOf(p) },
       { key: 'scope', content: (p.match?.projects || ['*']).join(', ') },
       { key: 'severity', content: <Lozenge appearance={p.severity === 'RED' ? 'removed' : 'moved'}>{p.severity === 'RED' ? 'High' : 'Normal'}</Lozenge> },
@@ -218,7 +244,7 @@ const AdminPage = () => {
           ? 'Marks the agent Over limit, undoes nothing'
           : <Toggle label={`Undo direct edits that break ${p.name || p.id}`} isChecked={p.action === 'REVERT'} onChange={() => toggleUndo(p)} />,
       },
-      { key: 'enabled', content: <Toggle isChecked={Boolean(p.enabled)} onChange={() => togglePolicy(p)} /> },
+      { key: 'enabled', content: <Toggle label={`Enable ${p.name || p.id}`} isChecked={Boolean(p.enabled)} onChange={() => togglePolicy(p)} /> },
       { key: 'replay', content: <Button appearance="subtle" spacing="compact" onClick={() => replay(p)}>Replay</Button> },
       { key: 'del', content: <Button appearance="subtle" spacing="compact" onClick={() => removePolicy(p.id)}>Delete</Button> },
     ],
@@ -242,7 +268,6 @@ const AdminPage = () => {
 
   return (
     <Stack space="space.300">
-      <Heading as="h1">Stewards' Room</Heading>
       {msg && (
         <SectionMessage appearance={msg.type === 'error' ? 'error' : msg.type === 'warning' ? 'warning' : 'confirmation'}>
           <Text>{msg.text}</Text>
@@ -258,6 +283,7 @@ const AdminPage = () => {
         )}
         <Inline space="space.200" alignBlock="center">
           <Toggle
+            id="blackFlagAll"
             isChecked={Boolean(settings.blackFlagAll)}
             onChange={() =>
               updateSetting(
@@ -266,39 +292,48 @@ const AdminPage = () => {
               )
             }
           />
-          <Text weight="bold">Black-flag all agents</Text>
+          <Label labelFor="blackFlagAll">Black-flag all agents</Label>
         </Inline>
         <Text>While this is on, new direct edits by any app account, including Jira Automation and sync apps, are undone where possible. Earlier edits stay.</Text>
         <Inline space="space.200" alignBlock="center">
           <Toggle
+            id="logHumans"
             isChecked={Boolean(settings.logHumans)}
             onChange={() => updateSetting({ logHumans: !settings.logHumans }, 'Updated human logging setting.')}
           />
-          <Text>Also log edits by people (never flagged or undone)</Text>
+          <Label labelFor="logHumans">Also log edits by people (never flagged or undone)</Label>
         </Inline>
       </Stack>
 
       <Stack space="space.150">
         <Heading as="h2">Policies</Heading>
         <Text>Pit Lane holds or denies a request that breaks a rule. For direct edits, choose per rule: flag them, or undo each edit that breaks the rule. At twice a rate limit, an agent is marked Over limit: its Pit Lane requests are denied, and its direct edits are only flagged until an admin enforces it.</Text>
-        <Inline space="space.100" alignBlock="end">
-          <Textfield name="ruleId" placeholder="Rule ID (e.g. prod-lock)" value={ruleId} onChange={(e) => setRuleId(e.target.value)} />
-          <Textfield name="ruleName" placeholder="Rule name" value={ruleName} onChange={(e) => setRuleName(e.target.value)} />
-          <Select
-            options={[
-              { label: 'field_guard', value: 'field_guard' },
-              { label: 'project_scope', value: 'project_scope' },
-              { label: 'transition_guard', value: 'transition_guard' },
-              { label: 'rate_limit', value: 'rate_limit' },
-              { label: 'bulk_delete_guard', value: 'bulk_delete_guard' },
-            ]}
-            value={ruleType}
-            onChange={setRuleType}
-          />
-          <Textfield name="ruleProjects" placeholder="Projects (* or SCRUM,FIN)" value={ruleProjects} onChange={(e) => setRuleProjects(e.target.value)} />
-          <Textfield name="ruleAgents" placeholder="Agents (* or display names)" value={ruleAgents} onChange={(e) => setRuleAgents(e.target.value)} />
-          <Textfield name="ruleTarget" placeholder="Fields / Statuses / Rate N" value={ruleTarget} onChange={(e) => setRuleTarget(e.target.value)} />
-          <Select options={[FLAG_ONLY, UNDO]} value={ruleAction} onChange={setRuleAction} />
+        <Inline space="space.150" alignBlock="end" shouldWrap>
+          <Field id="ruleId" label="Rule ID" width="200px">
+            <Textfield id="ruleId" placeholder="prod-lock" value={ruleId} onChange={(e) => setRuleId(e.target.value)} />
+          </Field>
+          <Field id="ruleName" label="Rule name" width="240px">
+            <Textfield id="ruleName" value={ruleName} onChange={(e) => setRuleName(e.target.value)} />
+          </Field>
+          <Field id="ruleType" label="Rule type" width="220px">
+            <Select id="ruleType" options={RULE_TYPES} value={ruleType} onChange={changeType} />
+          </Field>
+          {ruleType.target && (
+            <Field id="ruleTarget" label={ruleType.target} width="260px">
+              <Textfield id="ruleTarget" value={ruleTarget} onChange={(e) => setRuleTarget(e.target.value)} />
+            </Field>
+          )}
+        </Inline>
+        <Inline space="space.150" alignBlock="end" shouldWrap>
+          <Field id="ruleProjects" label="Project keys (* for all)" width="200px">
+            <Textfield id="ruleProjects" value={ruleProjects} onChange={(e) => setRuleProjects(e.target.value)} />
+          </Field>
+          <Field id="ruleAgents" label="Agent names (* for all)" width="240px">
+            <Textfield id="ruleAgents" value={ruleAgents} onChange={(e) => setRuleAgents(e.target.value)} />
+          </Field>
+          <Field id="ruleAction" label="When a direct edit breaks the rule" width="280px">
+            <Select id="ruleAction" options={[FLAG_ONLY, UNDO]} value={ruleAction} onChange={setRuleAction} />
+          </Field>
           <Button onClick={() => replay(buildPolicy())}>Replay</Button>
           <Button appearance="primary" onClick={addPolicy}>Add / Update rule</Button>
         </Inline>
@@ -330,10 +365,16 @@ const AdminPage = () => {
           Exempt automation you trust to make many edits, such as Jira Automation. An app appears here after its first logged edit.
           In Pit Lane the exemption works only for a name bound to an account.
         </Text>
-        <Inline space="space.100" alignBlock="end">
-          <Textfield name="agentKey" placeholder="AccountId or agent slug" value={agentKey} onChange={(e) => setAgentKey(e.target.value)} />
-          <Textfield name="displayName" placeholder="Display name" value={displayName} onChange={(e) => setDisplayName(e.target.value)} />
-          <Textfield name="allowedAccountId" placeholder="Allowed caller accountId (optional)" value={allowedAccountId} onChange={(e) => setAllowedAccountId(e.target.value)} />
+        <Inline space="space.150" alignBlock="end" shouldWrap>
+          <Field id="agentKey" label="Account ID or agent key" width="260px">
+            <Textfield id="agentKey" value={agentKey} onChange={(e) => setAgentKey(e.target.value)} />
+          </Field>
+          <Field id="displayName" label="Display name" width="220px">
+            <Textfield id="displayName" value={displayName} onChange={(e) => setDisplayName(e.target.value)} />
+          </Field>
+          <Field id="allowedAccountId" label="Allowed caller account ID (optional)" width="280px">
+            <Textfield id="allowedAccountId" value={allowedAccountId} onChange={(e) => setAllowedAccountId(e.target.value)} />
+          </Field>
           <Button appearance="primary" onClick={addAgent}>Register agent</Button>
         </Inline>
         <DynamicTable
