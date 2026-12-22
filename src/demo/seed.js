@@ -187,11 +187,13 @@ async function runBulkEdits(keys, canClose) {
   // Changed again afterwards, so Rewind has something to keep
   await jiraClient.putIssue(keys[0], { fields: { summary: `${TITLES[0]} (reworded)` } }, demoTrace());
   const counts = {};
+  const ids = [];
   for (const { key, items } of edits) {
-    if (items.length > 0) await logEdit(BULK_EDITOR, key, items);
+    if (items.length > 0) ids.push(...(await logEdit(BULK_EDITOR, key, items)));
     for (const { fieldId } of items) counts[fieldId] = (counts[fieldId] || 0) + 1;
   }
-  return { counts, failed };
+  const brokenRules = new Set((await Promise.all(ids.map(getEventById))).flatMap((e) => JSON.parse(e.policy_ids || '[]')));
+  return { counts, failed, brokenRules };
 }
 
 // Whether the change breaks a rule, or null when neither change is possible here
@@ -245,7 +247,7 @@ async function seedDemo(run) {
     const [holdKey, violationKey] = keys.slice(BULK_TITLES.length);
     const skipped = await setScene(keys, run.by);
     const notDone = await whyNotDone(violationKey);
-    const { counts, failed } = await runBulkEdits(bulkKeys, !notDone);
+    const { counts, failed, brokenRules } = await runBulkEdits(bulkKeys, !notDone);
     const violation = await leaveViolation(violationKey, !notDone);
     if (notDone || failed.has('status')) skipped.push(`moving ${notDone ? '' : 'some '}bugs to Done${notDone ? ` (${notDone.why})` : ''}`);
     for (const [field, label] of Object.entries(SKIPPED_LABEL)) if (failed.has(field)) skipped.push(label);
@@ -256,7 +258,7 @@ async function seedDemo(run) {
       { attributionSource: 'demo', skipPermCheck: true }
     );
     const [flag, policies, settings] = await Promise.all([getFlag([BULK_EDITOR]), getPolicies(), getSettings()]);
-    const undoesItself = settings.blackFlagAll || policies.some((p) => p.enabled && p.action === 'REVERT');
+    const undoesItself = settings.blackFlagAll || policies.some((p) => p.action === 'REVERT' && p.type !== 'rate_limit' && brokenRules.has(p.id));
     const total = Object.values(counts).reduce((sum, n) => sum + n, 0);
     const did = ['status', 'priority', 'labels', 'summary'].filter((f) => counts[f]).map((f) => `${counts[f]} ${FIELD_LABEL[f][counts[f] === 1 ? 0 : 1]}`);
     return [

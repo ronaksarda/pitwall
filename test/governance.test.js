@@ -986,6 +986,12 @@ describe('demo', () => {
     assert.doesNotMatch((await demo()).message, /Nothing was undone/);
   });
 
+  it('ignores auto-undo rules that the demo edits do not break', async () => {
+    await savePolicies([...DEFAULT_POLICIES, { id: 'closed', type: 'project_scope', enabled: true, match: { projects: ['*'] }, action: 'REVERT' }]);
+    await seed();
+    assert.match((await demo()).message, /Nothing was undone/);
+  });
+
   it('is for admins, in a project they can open', async () => {
     await assert.rejects(run('all', '99'), /project/i);
     state.isAdmin = false;
