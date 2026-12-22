@@ -17,12 +17,12 @@ const deps = {
 
 // Never throws, so one bad issue cannot stop a sweep. Returns 'undone', why the change is still there,
 // or null when another revert got to it. What is still there is marked on its row for the UI.
-async function autoRevert(eventId, issueKey, by) {
-  const res = await executeRevert(eventId, by, deps).catch((err) => {
+async function autoRevert(eventId, issueKey, by, rewindId) {
+  const res = await executeRevert(eventId, by, { ...deps, rewindId }).catch((err) => {
     logError('auto-revert', issueKey, err);
     return { status: 'error', reason: 'error' };
   });
-  if (res.status === 'REVERTED') return 'undone';
+  if (res.status === 'REVERTED' || res.byThisRewind) return 'undone';
   if (!['error', 'manual', 'irreversible'].includes(res.status)) return null;
   try {
     if ((await getEventById(eventId))?.reverted) return null;
@@ -53,7 +53,7 @@ async function sweep(previewId) {
     const key = `${issueKey}|${field}`;
     let result = stuck.get(key);
     if (result) await setOutcome(eventId, 'kept');
-    else result = await autoRevert(eventId, issueKey, by);
+    else result = await autoRevert(eventId, issueKey, by, previewId);
     if (result === 'undone') reverted += 1;
     else if (result) {
       stuck.set(key, result);

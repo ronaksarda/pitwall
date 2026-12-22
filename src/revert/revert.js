@@ -110,7 +110,7 @@ export function pickTransition(plan, transitions) {
  * Execute revert with loop guard, stale check, and trace routing.
  */
 export async function executeRevert(eventId, byAccountId, deps) {
-  const { kv, sql, jira, publish } = deps;
+  const { kv, sql, jira, publish, rewindId } = deps;
   const row = await sql.getEventById(eventId);
   if (!row) return { status: 'NOT_FOUND', message: `Event ${eventId} not found` };
 
@@ -119,9 +119,17 @@ export async function executeRevert(eventId, byAccountId, deps) {
   }
 
   const guardKey = `revert:ev:${row.id}`;
-  if (row.reverted || (await kv.get(guardKey))) {
-    return { status: 'ALREADY_REVERTED', eventId: row.id };
+  const guard = await kv.get(guardKey);
+  // The queue can deliver a Rewind again after it was cut off, perhaps between the write to Jira and the log
+  const resumed = Boolean(rewindId) && guard?.rewindId === rewindId;
+  if (row.reverted || (guard && !resumed)) {
+    return { status: 'ALREADY_REVERTED', eventId: row.id, byThisRewind: resumed };
   }
+  const done = async () => {
+    await sql.markReverted(row.id, byAccountId, Date.now());
+    if (publish) await publish({ type: 'reverted', eventId: row.id, issueKey: row.issue_key });
+    return { status: 'REVERTED', eventId: row.id, issueKey: row.issue_key, field: row.field_id };
+  };
 
   const plan = planRevert(row);
   if (plan.kind === 'irreversible') {
@@ -133,7 +141,9 @@ export async function executeRevert(eventId, byAccountId, deps) {
 
   // Stale check against live Jira issue
   const issue = await jira.getIssue(row.issue_key);
-  if (!stillHolds(row, extractLiveFieldValue(row.field_id, issue?.fields))) {
+  const live = extractLiveFieldValue(row.field_id, issue?.fields);
+  if (!stillHolds(row, live)) {
+    if (resumed && String(live ?? '') === String(valueOf(row, 'from') ?? '')) return done();
     return { status: 'manual', message: `Manual revert needed: ${row.field_id} changed since agent edit`, reason: 'changed since' };
   }
 
@@ -146,7 +156,7 @@ export async function executeRevert(eventId, byAccountId, deps) {
   }
 
   // Write loop guard after validation, roll back on Jira error
-  await kv.set(guardKey, { at: Date.now(), by: byAccountId });
+  await kv.set(guardKey, { at: Date.now(), by: byAccountId, ...(rewindId ? { rewindId } : {}) });
   const trace = `pitwall-revert-${crypto.randomUUID()}`;
 
   try {
@@ -160,8 +170,5 @@ export async function executeRevert(eventId, byAccountId, deps) {
     throw err;
   }
 
-  const now = Date.now();
-  await sql.markReverted(row.id, byAccountId, now);
-  if (publish) await publish({ type: 'reverted', eventId: row.id, issueKey: row.issue_key });
-  return { status: 'REVERTED', eventId: row.id, issueKey: row.issue_key, field: row.field_id };
+  return done();
 }
