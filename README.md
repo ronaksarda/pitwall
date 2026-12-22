@@ -57,7 +57,7 @@ If your rate limit rule is changed or off, the demo says that `release-bot` was 
 - `rovo:mcp` with 6 tools: `query-agent-activity`, `preflight-policy`, `governed-update`, `list-pending-approvals`, `check-approval`, `explain-incident`
 - `sql` (audit log) and `llm` (steward's report, with a fixed template if the model is unavailable)
 
-The manifest declares no external egress.
+The manifest declares no external egress. What Pit Wall stores, and for how long, is in [PRIVACY.md](PRIVACY.md).
 
 ## Development
 ```bash
