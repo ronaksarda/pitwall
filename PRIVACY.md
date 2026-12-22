@@ -13,6 +13,9 @@ To show what agents changed, to check the rules, to hold requests for approval, 
 **AI**
 The steward's report sends the logged changes of one agent to a language model through Atlassian's Forge LLM service. If the model is not available, Pit Wall writes the report from a fixed template.
 
+**Logs**
+When something fails, Pit Wall writes the issue key and an error message to its app log, not field values. We use these logs only to fix problems. A site admin can turn off our access to them in Atlassian Administration.
+
 **How long it is kept**
 Rewind receipts are deleted after 30 days. The log is kept until the app is uninstalled, when Atlassian deletes the app's storage under its own schedule.
 
