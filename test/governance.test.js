@@ -21,7 +21,7 @@ const deps = { kv, sql: sqlStore, jira: jiraClient, publish: async () => {} };
 const rows = () => state.db.prepare('SELECT * FROM agent_events ORDER BY ts').all();
 const revert = (id) => executeRevert(id, 'human', deps);
 const preview = (agentKey, sinceMinutes = 60, who = 'boss') => app.resolver('previewRewind', { agentKey, sinceMinutes }, who);
-const confirm = (previewId, who = 'boss') => app.resolver('confirmRewind', { previewId }, who);
+const confirm = (previewId, who = 'boss', leftOut = []) => app.resolver('confirmRewind', { previewId, leftOut }, who);
 const NOTHING = { undo: 0, changed: 0, cannot: 0, pitlane: 0, hidden: 0 };
 const consent = () => Object.assign(new Error('Authentication Required'), { name: 'NEEDS_AUTHENTICATION_ERR' });
 
@@ -538,9 +538,9 @@ describe('Rewind', () => {
 
     const seen = await preview('AutoBot');
     assert.deepEqual(structuredClone([rows(), state.issues, state.writes, state.queue]), before);
-    assert.deepEqual(seen.counts, { undo: 1, changed: 1, cannot: 1, pitlane: 2, hidden: 0 });
+    assert.deepEqual(seen.counts, { undo: 1, changed: 1, cannot: 0, pitlane: 2, hidden: 0 });
     assert.deepEqual(seen.fields, [{ issueKey: 'PW-1', field: 'summary', edits: 1, now: 'New', after: 'Old' }]);
-    assert.match(seen.kept.find((k) => k.kind === 'cannot').detail, /description/);
+    assert.deepEqual(seen.never, [{ field: 'description', count: 1 }]);
 
     await confirm(seen.previewId);
     await assert.rejects(confirm(seen.previewId), /already/);
@@ -549,15 +549,18 @@ describe('Rewind', () => {
     assert.deepEqual([receipt.reverted, receipt.by], [1, 'Boss']);
     assert.match(receipt.summary, /^1 undone, 4 kept: /);
     assert.deepEqual(receipt.kept.map((k) => `${k.issueKey} ${k.reason}`).sort(), [
-      'PW-1 cannot be undone', 'PW-2 changed since', 'PW-3 approved by a person', 'PW-3 passed policy in Pit Lane',
+      'PW-2 changed since', 'PW-3 approved by a person', 'PW-3 passed policy in Pit Lane',
     ]);
+    assert.match(receipt.summary, /1 cannot be undone/);
+    assert.deepEqual([receipt.workItems, receipt.leftOut], [3, 0]);
+    assert.ok(receipt.firstEdit <= receipt.lastEdit && receipt.durationMs >= 0);
     assert.equal(state.issues['PW-1'].summary, 'Old');
     assert.equal(state.issues['PW-2'].summary, 'By a person');
     assert.equal(state.issues['PW-3'].priority.name, 'Highest');
 
-    state.visible = ['PW-1'];
+    state.visible = ['PW-2'];
     const banner = (await app.resolver('getTower')).receipt;
-    assert.deepEqual(banner.kept.map((k) => k.issueKey), ['PW-1']);
+    assert.deepEqual(banner.kept.map((k) => k.issueKey), ['PW-2']);
     assert.match(banner.summary, /4 kept/);
   });
 
@@ -643,13 +646,72 @@ describe('Rewind', () => {
     assert.equal(seen.previewId, null);
   });
 
-  it('covers the newest 300 edits and says when there are more', async () => {
-    const add = (i) => sqlStore.insertEvent({ id: `e${i}`, ts: Date.now(), actor_id: 'bot', actor_kind: 'app', agent_name: 'bot', lane: 'trackwatch', issue_key: 'PW-1', project_key: 'PW', event_type: 'update', field_id: 'description', verdict: 'GREEN' });
-    for (let i = 0; i < 300; i += 1) await add(i);
-    assert.equal((await preview('bot')).truncated, false);
-    await add(300);
-    const seen = await preview('bot');
-    assert.deepEqual([seen.truncated, seen.counts.cannot], [true, 300]);
+  const insert = (id, ts, over = {}) => sqlStore.insertEvent({ id, ts, actor_id: 'bot', actor_kind: 'app', agent_name: 'bot', lane: 'trackwatch', issue_key: 'PW-1', project_key: 'PW', event_type: 'update', field_id: 'labels', from_str: 'a', to_str: 'z', verdict: 'GREEN', ...over });
+
+  it('pages back past 300 edits that stay, and only counts what can never be undone', async () => {
+    const now = Date.now();
+    state.issues['PW-2'] = { ...structuredClone(state.issues['PW-1']), summary: 'New' };
+    await insert('old', now - 5000, { issue_key: 'PW-2', field_id: 'summary', from_str: 'Old', to_str: 'New' });
+    await insert('under', now - 6000, { to_str: 'a', from_str: 'before' }); // matches Jira now, but newer edits of the field stay
+    for (let i = 0; i < 300; i += 1) await insert(`e${i}`, now - 1000);
+    for (let i = 0; i < 310; i += 1) await insert(`c${i}`, now, { field_id: 'comment', from_str: null, to_str: null });
+    const first = await preview('bot');
+    assert.deepEqual([first.counts.undo, first.counts.changed, first.never], [0, 300, [{ field: 'comment', count: 310 }]]);
+    const second = await app.resolver('previewRewind', { agentKey: 'bot', sinceMinutes: 60, before: first.older }, 'boss');
+    assert.deepEqual([second.counts.undo, second.counts.changed, second.older, second.never], [1, 1, null, []]);
+    await confirm(second.previewId);
+    await drain();
+    assert.equal(state.issues['PW-2'].summary, 'Old');
+    assert.deepEqual(state.issues['PW-1'].labels, ['a']);
+  });
+
+  it('leaves out the work items the admin unticks, and refuses any other id', async () => {
+    state.issues['PW-2'] = structuredClone(state.issues['PW-1']);
+    await chain('summary', ['Old', 'A', 'B']);
+    await chain('summary', ['Old', 'A'], 'PW-2');
+    const { previewId } = await preview('AutoBot');
+    await assert.rejects(confirm(previewId, 'boss', ['SEC-9']), /not in this preview/);
+    await assert.rejects(confirm(previewId, 'boss', 'PW-1'), /not in this preview/);
+    await assert.rejects(confirm(previewId, 'boss', ['PW-1', 'PW-2']), /Nothing/);
+    assert.equal(state.queue.length, 0);
+    await confirm(previewId, 'boss', ['PW-1']);
+    await drain();
+    assert.deepEqual([state.issues['PW-1'].summary, state.issues['PW-2'].summary], ['B', 'Old']);
+    const { receipt } = await app.resolver('getTower');
+    assert.equal(receipt.summary, '1 undone, 2 kept: left out by the admin');
+    assert.deepEqual([receipt.leftOut, receipt.workItems], [2, 2]);
+  });
+});
+
+describe('work item facts', () => {
+  const link = (key, over = {}) => ({ type: { name: 'Blocks', inward: 'is blocked by', outward: 'blocks' }, ...over, [over.side || 'outwardIssue']: { key, fields: { summary: `secret title of ${key}` } } });
+
+  it('show release, state and links the viewer may see, items needing care first', async () => {
+    state.issues['PW-2'] = {
+      ...structuredClone(state.issues['PW-1']),
+      status: { id: '9', name: 'Done', statusCategory: { key: 'done' } },
+      assignee: { accountId: 'u', displayName: 'Priya' },
+      fixVersions: [{ id: '1', name: '1.0', released: true, releaseDate: '2026-01-01' }, { id: '2', name: '1.1', released: false, releaseDate: '2020-01-01' }, { id: '3', name: 'later', released: false }],
+      issuelinks: [link('PW-1'), link('SEC-1'), link('PW-1', { side: 'inwardIssue' }), { type: { inward: 'relates to', outward: 'relates to' }, outwardIssue: { key: 'PW-1' } }],
+    };
+    state.issues['SEC-1'] = structuredClone(state.issues['PW-1']);
+    await chain('labels', ['a', 'b'], 'PW-2');
+    await chain('summary', ['Old', 'New']);
+    state.visible = ['PW-1', 'PW-2'];
+    const seen = await preview('AutoBot');
+    assert.ok(!JSON.stringify(seen).includes('SEC-1') && !JSON.stringify(seen).includes('secret'));
+    assert.deepEqual(seen.items.map((i) => i.issueKey), ['PW-2', 'PW-1']);
+    assert.deepEqual(seen.items[0], {
+      issueKey: 'PW-2', title: 'Old', status: 'Done', assignee: 'Priya',
+      releases: [{ name: '1.0', state: 'released', date: '2026-01-01' }, { name: '1.1', state: 'overdue', date: '2020-01-01' }, { name: 'later', state: null, date: null }],
+      blocks: ['PW-1'], blockedBy: ['PW-1'], linksKnown: true,
+      care: ['Done', 'in a released or dated release', 'blocks other work'],
+    });
+    assert.deepEqual(seen.items[1].care, []);
+
+    await update('priority', 'Highest', { issueKey: 'PW-2' });
+    const [held] = (await app.resolver('getQueue')).held;
+    assert.deepEqual(held.facts, seen.items[0]);
   });
 });
 

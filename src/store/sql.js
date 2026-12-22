@@ -120,49 +120,73 @@ export async function loggedChangelogIds(ids) {
   return new Set((res?.rows || []).map((r) => r.changelog_id));
 }
 
-export async function listEvents({
+function whereEvents({
   sinceMinutes = 1440,
   agent = null,
   issueKey = null,
+  issueKeys = null,
   projectKey = null,
   lane = null,
   verdict = null,
-  limit = 50,
   standing = false, // only agent changes that were applied and are not reverted
-  maxLimit = 50,
-} = {}) {
-  await ensureMigrated();
-  const clampedLimit = Math.min(Math.max(parseInt(limit, 10) || 50, 1), maxLimit);
-  const sinceMs = Date.now() - Math.min(Math.max(Number(sinceMinutes) || 1440, 1), 10080) * 60_000;
-
+  fields = null,
+  exceptFields = null,
+  before = null, // { ts, id } of a row: only the rows listed after it
+  upTo = null, // the other way round: that row and those listed before it
+}) {
   const clauses = ['ts >= ?'];
-  const params = [sinceMs];
+  const params = [Date.now() - Math.min(Math.max(Number(sinceMinutes) || 1440, 1), 10080) * 60_000];
+  const add = (clause, ...values) => {
+    clauses.push(clause);
+    params.push(...values);
+  };
+  const oneOf = (list) => `(${list.map(() => '?').join(', ')})`;
 
   if (agent) {
     const byAgent = agentClause(agent);
-    clauses.push(byAgent.clause);
-    params.push(...byAgent.params);
+    add(byAgent.clause, ...byAgent.params);
   }
-  if (issueKey) {
-    clauses.push('issue_key = ?');
-    params.push(issueKey);
-  }
-  if (projectKey) {
-    clauses.push('project_key = ?');
-    params.push(projectKey);
-  }
-  if (lane) {
-    clauses.push('lane = ?');
-    params.push(lane);
-  }
-  if (verdict) {
-    clauses.push('verdict = ?');
-    params.push(verdict);
-  }
-  if (standing) clauses.push("reverted = 0 AND actor_kind <> 'human' AND outcome NOT IN ('held','denied','blocked')");
+  if (issueKey) add('issue_key = ?', issueKey);
+  if (issueKeys) add(`issue_key IN ${oneOf(issueKeys)}`, ...issueKeys);
+  if (projectKey) add('project_key = ?', projectKey);
+  if (lane) add('lane = ?', lane);
+  if (verdict) add('verdict = ?', verdict);
+  if (standing) add("reverted = 0 AND actor_kind <> 'human' AND outcome NOT IN ('held','denied','blocked')");
+  if (fields) add(`field_id IN ${oneOf(fields)}`, ...fields);
+  if (exceptFields) add(`(field_id IS NULL OR field_id NOT IN ${oneOf(exceptFields)})`, ...exceptFields);
+  if (before) add('(ts < ? OR (ts = ? AND id > ?))', before.ts, before.ts, before.id);
+  if (upTo) add('(ts > ? OR (ts = ? AND id <= ?))', upTo.ts, upTo.ts, upTo.id);
+  return { where: clauses.join(' AND '), params };
+}
 
-  const query = `SELECT * FROM agent_events WHERE ${clauses.join(' AND ')} ORDER BY ts DESC, id LIMIT ${clampedLimit}`;
-  const res = await sql.prepare(query).bindParams(...params).execute();
+export async function listEvents({ limit = 50, maxLimit = 50, ...filter } = {}) {
+  await ensureMigrated();
+  const clampedLimit = Math.min(Math.max(parseInt(limit, 10) || 50, 1), maxLimit);
+  const { where, params } = whereEvents(filter);
+  const res = await sql
+    .prepare(`SELECT * FROM agent_events WHERE ${where} ORDER BY ts DESC, id LIMIT ${clampedLimit}`)
+    .bindParams(...params)
+    .execute();
+  return res?.rows || [];
+}
+
+export async function countByField(filter) {
+  await ensureMigrated();
+  const { where, params } = whereEvents(filter);
+  const res = await sql
+    .prepare(`SELECT field_id, COUNT(*) AS cnt FROM agent_events WHERE ${where} GROUP BY field_id`)
+    .bindParams(...params)
+    .execute();
+  return (res?.rows || []).map((r) => ({ field: r.field_id, count: Number(r.cnt) }));
+}
+
+export async function listEditedFields(filter) {
+  await ensureMigrated();
+  const { where, params } = whereEvents(filter);
+  const res = await sql
+    .prepare(`SELECT DISTINCT issue_key, field_id FROM agent_events WHERE ${where}`)
+    .bindParams(...params)
+    .execute();
   return res?.rows || [];
 }
 

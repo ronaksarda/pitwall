@@ -5,8 +5,9 @@ import { filterVisible } from '../jira/client.js';
 const TTL_SECONDS = 30 * 86400;
 
 // One receipt per Rewind. kept: [{ issueKey, field, event_type, reason }]
-export async function saveReceipt({ agentKey, by, reverted, kept }) {
-  const reasons = {};
+// never: how many edits were of a kind that cannot be undone, counted but not listed. facts: counted values for the summary
+export async function saveReceipt({ agentKey, by, reverted, kept, never, ...facts }) {
+  const reasons = never > 0 ? { 'cannot be undone': never } : {};
   for (const k of kept) reasons[k.reason] = (reasons[k.reason] || 0) + 1;
   const receipt = {
     id: crypto.randomUUID(),
@@ -14,7 +15,8 @@ export async function saveReceipt({ agentKey, by, reverted, kept }) {
     by,
     at: Date.now(),
     reverted,
-    keptCount: kept.length,
+    keptCount: kept.length + never,
+    ...facts,
     reasons,
     kept: kept.map(({ issueKey, field, event_type, reason }) => ({ issueKey, field, event_type, reason })),
   };

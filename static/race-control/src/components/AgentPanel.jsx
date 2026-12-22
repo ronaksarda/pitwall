@@ -79,6 +79,13 @@ export function AgentPanel({ agentKey, totals, data, isAdmin, onBlackFlag, onRes
             <Text size="small" color="color.text.subtle">
               {formatTime(receipt.at)} · by {receipt.by}
             </Text>
+            {/* Receipts from before this summary existed have no counts */}
+            {receipt.workItems != null && (
+              <Text size="small">
+                {receipt.workItems} work item(s) with edits from {formatTime(receipt.firstEdit)} to {formatTime(receipt.lastEdit)}.{' '}
+                {receipt.reverted} undone, {receipt.keptCount - receipt.leftOut} kept, {receipt.leftOut} left out. The undo took {Math.max(1, Math.round(receipt.durationMs / 1000))} s.
+              </Text>
+            )}
             {receipt.kept.slice(0, 20).map((k, i) => (
               <Text key={i} size="small">{k.issueKey} {k.field}: {k.reason}</Text>
             ))}

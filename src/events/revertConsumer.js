@@ -43,9 +43,10 @@ async function displayNameOf(by) {
 async function sweep(previewId) {
   const plan = await getPlan(previewId);
   if (!plan) return; // queue events can arrive twice
-  const { agentKey, by, undo } = plan;
+  const { agentKey, by, undo, never, workItems, firstEdit, lastEdit } = plan;
+  const startedAt = Date.now();
   const kept = [...plan.kept];
-  for (const k of kept) if (k.kind !== 'pitlane') await setOutcome(k.eventId, 'kept');
+  for (const k of kept) if (['changed', 'cannot'].includes(k.kind)) await setOutcome(k.eventId, 'kept');
   let reverted = 0;
   const stuck = new Map(); // once one edit of a field stays, the older ones below it stay too
   for (const { eventId, issueKey, field } of undo) {
@@ -59,7 +60,18 @@ async function sweep(previewId) {
       kept.push({ issueKey, field, reason: result });
     }
   }
-  await saveReceipt({ agentKey, by: await displayNameOf(by), reverted, kept });
+  await saveReceipt({
+    agentKey,
+    by: await displayNameOf(by),
+    reverted,
+    kept,
+    never,
+    workItems,
+    firstEdit,
+    lastEdit,
+    leftOut: kept.filter((k) => k.kind === 'left').length,
+    durationMs: Date.now() - startedAt,
+  });
   await dropPlan(previewId);
   await publishFeedEvent({ type: 'receipt', agentName: agentKey });
 }

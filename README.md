@@ -10,7 +10,7 @@ Approval gates only stop agents that use them. Pit Wall also catches agents that
 - *Automatic:* an agent whose direct edits go over twice the rate limit is suspended. Its Pit Lane requests are denied. Its direct edits are logged and flagged, and only a rule set to auto-undo can undo one.
 - *By an admin:* Pit Lane requests are denied, and each new direct edit is undone where possible.
 
-**Rewind.** A Jira admin picks an agent and the last 15 minutes, hour or 24 hours. The preview changes nothing in Jira. It lists, per field, what will be undone, what is kept because it changed since, and what cannot be undone and why. A field the agent edited several times goes back to the value before the first of those edits. Confirming undoes only the edits in the preview, and checks each field again just before writing. A receipt says how many were undone, how many were kept, and why. Pit Lane changes stay, because they passed the rules or a person approved them.
+**Rewind.** A Jira admin picks an agent and the last 15 minutes, hour or 24 hours. The preview changes nothing in Jira. It lists, per work item and field, what will be undone, what is kept because it changed since, and what cannot be undone and why. Each work item shows its title, status, assignee, release and blocking links, as far as you may see them. Work items that are Done, in a released or dated release, or blocking others come first. Untick any you want to leave out. A field the agent edited several times goes back to the value before the first of those edits. Confirming undoes only the edits in the preview, and checks each field again just before writing. A receipt says how many work items were involved, when the edits were made, how many were undone, kept or left out and why, and how long the undo took. Pit Lane changes stay, because they passed the rules or a person approved them.
 
 **Rule replay.** In Stewards' Room, try a rule on already logged changes before you turn it on. It says how many it would have flagged and, with auto-undo on, how many of those it could have undone. It changes nothing.
 
@@ -38,8 +38,8 @@ If your rate limit rule is changed or off, the demo says that `release-bot` was 
 - **An assistant that writes as a user looks like that user.** Pit Wall cannot tell those edits from the person's own, and never flags, blocks or undoes a person's edits.
 - **Agent names in Pit Lane are self-declared**, unless an admin binds the name to one Atlassian account in Stewards' Room. A rate-limit breach under an unbound name is denied, but does not suspend the agent.
 - **Direct edits are caught after they land.** Jira has no hook that runs before them, and its events can arrive minutes late.
-- **Not everything can be undone.** Description edits, comments and deletions cannot, nor can a status change with no transition back or a field whose old value Jira did not report.
-- **Rewind covers the newest 300 direct edits per run** and says so when there are more. Issues you cannot browse are counted, not touched. It only knows edits Pit Wall has logged.
+- **Not everything can be undone.** Description edits, comments and deletions cannot, nor can a status change with no transition back, a field whose old value Jira did not report, or a change that Jira logged in several parts, which can happen with fix versions.
+- **Rewind works on 300 direct edits at a time.** Use **Show older edits** for the rest. An older edit waits until the newer ones on the same field are undone. Work items you cannot browse are counted, not touched. It only knows edits Pit Wall has logged.
 - **Black-flag all** covers every app account, including Jira Automation and sync apps: each new direct edit is undone where possible. Earlier edits stay.
 - The workflow validator allows the transition if Pit Wall itself fails, so it cannot freeze your workflow.
 - People see changes only on issues they can browse. Rows about deleted issues are shown to Jira admins only.

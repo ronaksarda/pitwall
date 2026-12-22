@@ -313,7 +313,7 @@ export default function App() {
         <Box paddingBlockEnd="space.200">
           <SectionMessage appearance={receipt.keptCount ? 'warning' : 'success'} title={`${receipt.agentKey}: ${receipt.summary}`}>
             <Text>
-              Rewind by {receipt.by}, {formatTime(receipt.at)}.
+              Rewind by {receipt.by}, {formatTime(receipt.at)}.{receipt.workItems != null && ` It covered ${receipt.workItems} work item(s) with edits from ${formatTime(receipt.firstEdit)} to ${formatTime(receipt.lastEdit)}.`}
             </Text>
             <ButtonGroup>
               <Button appearance="subtle" onClick={() => setSelectedAgent(receipt.agentKey)}>See receipt</Button>

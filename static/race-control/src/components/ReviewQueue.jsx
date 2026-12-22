@@ -7,6 +7,7 @@ import Lozenge from '@atlaskit/lozenge';
 import Modal, { ModalBody, ModalFooter, ModalHeader, ModalTitle } from '@atlaskit/modal-dialog';
 import { token } from '@atlaskit/tokens';
 import { FlagBadge, OutcomeLozenge, SimulatedLozenge } from './FlagBadge';
+import { WorkItemFacts } from './WorkItemFacts';
 import { formatTime } from '../time';
 import { shortcutKey } from '../shortcuts';
 
@@ -119,6 +120,7 @@ export function ReviewQueue({ queue = { held: [], violations: [], resolved: [] }
                     >
                       <Inline spread="space-between" alignBlock="center" shouldWrap>
                         <Stack space="space.050">
+                          <WorkItemFacts facts={item.facts} />
                           <Inline space="space.100" alignBlock="center" shouldWrap>
                             <FlagBadge flag={item.verdict || 'YELLOW'} />
                             <SimulatedLozenge show={item.attributionSource === 'demo'} />
@@ -232,6 +234,7 @@ export function ReviewQueue({ queue = { held: [], violations: [], resolved: [] }
               <Text>
                 {approveItem.proposal?.field}: {approveItem.proposal?.fromStr ?? approveItem.proposal?.fromVal ?? '(empty)'} to {String(approveItem.proposal?.newValue)}
               </Text>
+              <WorkItemFacts facts={approveItem.facts} />
               <Text>Requested by {approveItem.proposal?.agentName}: "{approveItem.proposal?.reason}"</Text>
               <Text color="color.text.subtle">Pit Wall writes it to Jira now, unless the field has changed since the request.</Text>
             </Stack>

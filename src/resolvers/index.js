@@ -27,6 +27,8 @@ import { replayRule } from '../policy/replay.js';
 import { runDemoScene, demoProjects, demoStatus } from '../demo/seed.js';
 import { previewRewind, confirmRewind } from '../revert/rewind.js';
 import { AUTO } from '../policy/evaluate.js';
+import { FACT_FIELDS, describeIssues } from '../jira/facts.js';
+import { logError } from '../log.js';
 import { latestReceipt } from '../revert/receipts.js';
 
 const Resolver = ResolverPkg?.default || ResolverPkg;
@@ -126,7 +128,14 @@ resolver.define('getQueue', async () => {
     listAllApprovals().then((all) => filterVisible(all, (a) => a.proposal?.issueKey)),
     listEvents({ sinceMinutes: 1440, limit: 50 }).then((all) => filterVisible(all, eventKey)),
   ]);
-  const held = approvals.filter((a) => a.status === 'pending');
+  const pending = approvals.filter((a) => a.status === 'pending');
+  // shortcut: facts for the newest 100 held work items, page the queue if one ever gets longer
+  const keys = [...new Set(pending.map((a) => a.proposal.issueKey))].slice(0, 100);
+  const facts = keys.length === 0 ? [] : await jiraClient.readIssues(keys, FACT_FIELDS).then(describeIssues).catch((err) => {
+    logError('queue facts', null, err);
+    return [];
+  });
+  const held = pending.map((a) => ({ ...a, facts: facts.find((f) => f.issueKey === a.proposal.issueKey) || null }));
   const violations = events.filter(
     (e) => ['YELLOW', 'RED', 'BLACK'].includes(e.verdict) && !e.reverted && !NOT_APPLIED.includes(e.outcome) && e.lane === 'trackwatch'
   );
@@ -285,13 +294,13 @@ resolver.define('demoProjects', async () => {
 resolver.define('previewRewind', async ({ payload, context }) => {
   const isAdmin = await jiraClient.checkPermission('ADMINISTER');
   if (!isAdmin) throw new Error('Jira Administrator permission required.');
-  return previewRewind({ agentKey: payload?.agentKey, sinceMinutes: payload?.sinceMinutes }, { accountId: context?.accountId });
+  return previewRewind({ agentKey: payload?.agentKey, sinceMinutes: payload?.sinceMinutes, before: payload?.before }, { accountId: context?.accountId });
 });
 
 resolver.define('confirmRewind', async ({ payload, context }) => {
   const isAdmin = await jiraClient.checkPermission('ADMINISTER');
   if (!isAdmin) throw new Error('Jira Administrator permission required.');
-  return confirmRewind({ previewId: payload?.previewId }, { accountId: context?.accountId });
+  return confirmRewind({ previewId: payload?.previewId, leftOut: payload?.leftOut }, { accountId: context?.accountId });
 });
 
 resolver.define('getPermissions', async () => {
