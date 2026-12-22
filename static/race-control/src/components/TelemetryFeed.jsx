@@ -5,7 +5,7 @@ import Lozenge from '@atlaskit/lozenge';
 import Button from '@atlaskit/button';
 import Tooltip from '@atlaskit/tooltip';
 import { token } from '@atlaskit/tokens';
-import { FlagBadge } from './FlagBadge';
+import { FlagBadge, OutcomeLozenge } from './FlagBadge';
 
 function formatClock(ts) {
   if (!ts) return '--:--:--';
@@ -41,7 +41,7 @@ export function TelemetryFeed({ events = [], hasBlackFlag = false, onSelectAgent
               {events.map((ev) => {
                 const fromTxt = String(ev.from_str ?? ev.from_val ?? '(empty)');
                 const toTxt = String(ev.to_str ?? ev.to_val ?? '(empty)');
-                const canRevert = !ev.reverted && ev.verdict !== 'GREEN' && ev.lane === 'trackwatch';
+                const canRevert = !ev.reverted && ['applied', 'revert_failed'].includes(ev.outcome) && ev.verdict !== 'GREEN' && ev.lane === 'trackwatch';
                 return (
                   <div
                     key={ev.id}
@@ -82,7 +82,7 @@ export function TelemetryFeed({ events = [], hasBlackFlag = false, onSelectAgent
                       </Tooltip>
                     </Inline>
                     <Inline space="space.075" alignBlock="center">
-                      {Boolean(ev.reverted) && <Lozenge appearance="success">Reverted</Lozenge>}
+                      <OutcomeLozenge ev={ev} />
                       {canRevert && onRevert && (
                         <Button appearance="subtle" spacing="compact" onClick={() => onRevert(ev)}>
                           Revert

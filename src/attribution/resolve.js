@@ -1,10 +1,12 @@
+import { logError } from '../log.js';
+
 const SIM_TRACE_RE = /^pitwall-sim-([a-zA-Z0-9_-]+)-[a-f0-9-]+$/i;
 
 /**
- * Resolve who caused a Jira event using 4 ordered signals.
+ * Resolve who caused a Jira event using 3 ordered signals.
  */
 export async function resolveActor(event, deps) {
-  const { kv, fetchUser, searchSessions, settings = {} } = deps;
+  const { kv, fetchUser, settings = {} } = deps;
   const trace = event?.webhookTraceValue || '';
   const actorId = event?.atlassianId || 'unknown';
 
@@ -46,10 +48,12 @@ export async function resolveActor(event, deps) {
   if (!acctType && actorId !== 'unknown') {
     try {
       const user = await fetchUser(actorId);
-      acctType = user?.accountType || 'atlassian';
-      userDisplayName = user?.displayName || null;
+      if (!user) throw new Error('user lookup failed');
+      acctType = user.accountType || 'atlassian';
+      userDisplayName = user.displayName || null;
       await kv.set(`acctType:${actorId}`, { accountType: acctType, displayName: userDisplayName }, { ttl: 86400 });
-    } catch {
+    } catch (err) {
+      logError('account type lookup', event?.issue?.key, err);
       acctType = 'atlassian';
     }
   }
@@ -64,28 +68,7 @@ export async function resolveActor(event, deps) {
     };
   }
 
-  // Signal 4: Agent sessions API (optional, fail-safe)
-  const issueKey = event?.issue?.key;
-  if (settings.enableSessionsSignal && issueKey && typeof searchSessions === 'function') {
-    try {
-      const sessions = await searchSessions(issueKey);
-      const active = Array.isArray(sessions) ? sessions.find((s) => s?.state === 'ACTIVE' || s?.agentName) : null;
-      if (active) {
-        return {
-          skip: false,
-          actor_id: actorId,
-          actor_kind: 'agent_on_behalf',
-          agent_name: active.agentName || active.agentId || 'Rovo Agent',
-          on_behalf_of: active.startedByAccountId || actorId,
-          attribution_source: 'sessions',
-        };
-      }
-    } catch {
-      // Fall through cleanly
-    }
-  }
-
-  // Signal 5: Human
+  // No signal: human
   if (!settings.logHumans) {
     return { skip: true, attribution_source: 'human' };
   }

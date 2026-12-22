@@ -172,7 +172,7 @@ export default function App() {
     try {
       const res = await invoke('exportAudit', { sinceMinutes: 10080 });
       const rows = res?.events || feed;
-      const header = ['id', 'ts', 'lane', 'agent', 'issue_key', 'field_id', 'from', 'to', 'verdict', 'reverted'];
+      const header = ['id', 'ts', 'lane', 'agent', 'issue_key', 'field_id', 'from', 'to', 'verdict', 'outcome', 'reverted'];
       const esc = (v) => `"${String(v ?? '').replace(/"/g, '""')}"`;
       const csv = [
         header.join(','),
@@ -187,6 +187,7 @@ export default function App() {
             r.from_str ?? r.from_val ?? '',
             r.to_str ?? r.to_val ?? '',
             r.verdict,
+            r.outcome,
             r.reverted ? '1' : '0',
           ]
             .map(esc)

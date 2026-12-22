@@ -28,3 +28,11 @@ export function FlagBadge({ flag = 'GREEN', pulse = false }) {
     </span>
   );
 }
+
+const OUTCOME_LABEL = { held: 'Held', denied: 'Denied', blocked: 'Blocked', revert_failed: 'Auto-revert failed' };
+
+export function OutcomeLozenge({ ev }) {
+  if (ev.reverted) return <Lozenge appearance="success">Reverted</Lozenge>;
+  const label = OUTCOME_LABEL[ev.outcome];
+  return label ? <Lozenge appearance={ev.outcome === 'revert_failed' ? 'removed' : 'default'}>{label}</Lozenge> : null;
+}

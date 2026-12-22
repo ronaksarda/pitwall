@@ -1,6 +1,6 @@
 import { listEvents, getEventById, getLatestFlaggedEventByIssue, markReverted } from '../store/sql.js';
-import { kv, getRegistryMap } from '../store/kv.js';
-import { jiraClient } from '../jira/client.js';
+import { kv, getRegistryMap, agentNames } from '../store/kv.js';
+import { jiraClient, filterVisible, isMissingConsent } from '../jira/client.js';
 import { publishFeedEvent } from '../realtime/publish.js';
 import { executeRevert } from '../revert/revert.js';
 import {
@@ -13,36 +13,36 @@ import {
 } from '../pitlane/governedUpdate.js';
 import { generateStewardReport } from '../llm/stewardReport.js';
 
+// The caller, set by Forge in the second handler argument. Never read identity from the payload: callers control it.
+function callerId(context) {
+  return context?.principal?.accountId || null;
+}
+
 function safeError(err) {
+  // Forge shows its consent prompt only if this error leaves the function
+  if (isMissingConsent(err)) throw err;
   return { error: err?.message || 'Unexpected error', summary: `Error: ${err?.message || 'Unexpected error'}` };
 }
 
 async function resolveAgentFilter(nameOrKey) {
   if (!nameOrKey) return null;
-  const registry = await getRegistryMap();
-  if (registry[nameOrKey]) return nameOrKey;
-  const lower = String(nameOrKey).toLowerCase();
-  for (const [k, v] of Object.entries(registry)) {
-    if (String(v?.displayName || '').toLowerCase() === lower || k.toLowerCase() === lower) {
-      return k;
-    }
-  }
-  return nameOrKey;
+  return agentNames(await getRegistryMap(), nameOrKey);
 }
 
-export async function aQueryActivity(payload = {}) {
+export async function aQueryActivity(payload = {}, context = {}) {
   try {
     if (payload.issueKey && !ISSUE_KEY_RE.test(payload.issueKey)) {
       return { error: 'Invalid issueKey format', summary: 'Invalid issueKey format' };
     }
     const agent = await resolveAgentFilter(payload.agent);
-    const rows = await listEvents({
+    const logged = await listEvents({
       sinceMinutes: payload.sinceMinutes ?? 60,
       agent,
       issueKey: payload.issueKey || null,
       verdict: payload.verdict || null,
       limit: 50,
     });
+    const rows = await filterVisible(logged, (r) => r.issue_key, callerId(context));
     const counts = { GREEN: 0, YELLOW: 0, RED: 0, BLACK: 0 };
     for (const r of rows) {
       if (counts[r.verdict] !== undefined) counts[r.verdict] += 1;
@@ -74,16 +74,26 @@ export async function aPreflight(payload = {}) {
 
 export async function aGovernedUpdate(payload = {}, context = {}) {
   try {
-    const res = await governedUpdate(payload, context);
+    const res = await governedUpdate(
+      {
+        agentName: payload.agentName,
+        issueKey: payload.issueKey,
+        field: payload.field,
+        newValue: payload.newValue,
+        reason: payload.reason,
+      },
+      { accountId: callerId(context) }
+    );
     return { ...res, summary: res.message };
   } catch (err) {
     return safeError(err);
   }
 }
 
-export async function aListApprovals() {
+export async function aListApprovals(_payload = {}, context = {}) {
   try {
-    const approvals = await listPendingApprovals();
+    const pending = await filterVisible(await listPendingApprovals(), (a) => a.proposal?.issueKey, callerId(context));
+    const approvals = pending.slice(0, 50);
     return {
       approvals,
       count: approvals.length,
@@ -114,12 +124,12 @@ export async function aRevertChange(payload = {}, context = {}) {
     const row = await getEventById(targetEventId);
     if (!row) return { status: 'NOT_FOUND', summary: `Event ${targetEventId} not found.` };
 
-    const canEdit = await jiraClient.checkPermission('EDIT_ISSUES', row.issue_key);
+    const canEdit = await jiraClient.checkPermission('EDIT_ISSUES', row.issue_key, callerId(context));
     if (!canEdit) {
       return { error: `You need Edit permission on ${row.issue_key}`, summary: `You need Edit permission on ${row.issue_key}` };
     }
 
-    const res = await executeRevert(targetEventId, context?.accountId || 'rovo-user', {
+    const res = await executeRevert(targetEventId, callerId(context) || 'rovo-user', {
       kv,
       sql: { getEventById, markReverted },
       jira: jiraClient,
@@ -133,8 +143,8 @@ export async function aRevertChange(payload = {}, context = {}) {
 
 export async function aBlackFlag(payload = {}, context = {}) {
   try {
-    const agentName = await resolveAgentFilter(payload.agentName);
-    const flag = await blackFlag({ ...payload, agentName }, context);
+    const { agentName, reason } = payload;
+    const flag = await blackFlag({ agentName, reason }, { accountId: callerId(context) });
     return {
       flag,
       summary: `BLACK flag active for ${agentName}: ${flag.reason}`,
@@ -144,12 +154,13 @@ export async function aBlackFlag(payload = {}, context = {}) {
   }
 }
 
-export async function aExplainIncident(payload = {}) {
+export async function aExplainIncident(payload = {}, context = {}) {
   try {
     const agentName = await resolveAgentFilter(payload.agentName);
     const res = await generateStewardReport({
-      agentName: agentName || null,
+      agentName,
       sinceMinutes: payload.sinceMinutes ?? 60,
+      accountId: callerId(context),
     });
     const decisionLine = res.report
       .split('\n')

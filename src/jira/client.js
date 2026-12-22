@@ -1,4 +1,5 @@
 import api, { route } from '@forge/api';
+import { logError } from '../log.js';
 
 async function parseJson(res) {
   const text = await res.text();
@@ -7,6 +8,66 @@ async function parseJson(res) {
     return JSON.parse(text);
   } catch {
     return { raw: text };
+  }
+}
+
+// The body can echo field values, so only safeMessage may be logged.
+function jiraError(op, issueKey, res, body) {
+  const safeMessage = `Jira ${op} ${issueKey} failed (${res.status})`;
+  return Object.assign(new Error(`${safeMessage}: ${JSON.stringify(body)}`), { safeMessage });
+}
+
+export function isMissingConsent(err) {
+  return err?.name === 'NEEDS_AUTHENTICATION_ERR';
+}
+
+// Jira leaves out issues the caller cannot browse.
+async function bulkFetch(client, issueKeys) {
+  const issues = [];
+  for (let i = 0; i < issueKeys.length; i += 100) {
+    const res = await client.requestJira(route`/rest/api/3/issue/bulkfetch`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ issueIdsOrKeys: issueKeys.slice(i, i + 100), fields: ['summary'] }),
+    });
+    if (!res.ok) throw new Error(`Jira bulkfetch failed (${res.status})`);
+    issues.push(...((await parseJson(res))?.issues || []));
+  }
+  return issues;
+}
+
+// The only place that knows the app-side permission endpoint. Unverified as app: throws when Jira gives no answer.
+async function keysAllowedForAccount(accountId, permission, issueKeys) {
+  const issues = await bulkFetch(api.asApp(), issueKeys);
+  if (issues.length === 0) return [];
+  const res = await api.asApp().requestJira(route`/rest/api/3/permissions/check`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      accountId,
+      globalPermissions: [],
+      projectPermissions: [{ permissions: [permission], issues: issues.map((i) => Number(i.id)) }],
+    }),
+  });
+  if (!res.ok) throw new Error(`Jira permissions/check failed (${res.status})`);
+  const data = await parseJson(res);
+  const granted = (data?.projectPermissions || []).find((p) => p.permission === permission)?.issues || [];
+  return issues.filter((i) => granted.map(String).includes(String(i.id))).map((i) => i.key);
+}
+
+// Ask as the user. External MCP calls may have no user consent: then ask as the app about that account.
+// With no answer from either, the consent error propagates, so the caller never proceeds.
+async function asUserOrApp(accountId, askAsUser, askAsApp) {
+  try {
+    return await askAsUser();
+  } catch (err) {
+    if (!isMissingConsent(err) || !accountId) throw err;
+    try {
+      return await askAsApp();
+    } catch (appErr) {
+      logError('app-side permission check', null, appErr);
+      throw err;
+    }
   }
 }
 
@@ -36,7 +97,7 @@ export const jiraClient = {
     });
     if (!res.ok) {
       const err = await parseJson(res);
-      throw new Error(`Jira putIssue ${issueKey} failed (${res.status}): ${JSON.stringify(err)}`);
+      throw jiraError('putIssue', issueKey, res, err);
     }
     return true;
   },
@@ -58,9 +119,15 @@ export const jiraClient = {
     });
     if (!res.ok) {
       const err = await parseJson(res);
-      throw new Error(`Jira transition ${issueKey} failed (${res.status}): ${JSON.stringify(err)}`);
+      throw jiraError('transition', issueKey, res, err);
     }
     return true;
+  },
+
+  async getStatusName(statusId) {
+    const res = await api.asApp().requestJira(route`/rest/api/3/status/${statusId}`);
+    if (!res.ok) throw new Error(`Jira getStatusName ${statusId} failed (${res.status})`);
+    return (await parseJson(res))?.name || '';
   },
 
   async fetchUser(accountId) {
@@ -75,24 +142,42 @@ export const jiraClient = {
     return (await parseJson(res)) || [];
   },
 
-  async searchSessions(issueKey) {
-    const res = await api.asApp().requestJira(route`/rest/api/3/agents/sessions/search`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ issueKey }),
-    });
-    if (!res.ok) return [];
-    const data = await parseJson(res);
-    return data?.sessions || data?.values || [];
-  },
-
-  async checkPermission(permission, issueKey = null) {
+  // Pass accountId (from the Forge principal) for action calls, which may run without user consent.
+  async checkPermission(permission, issueKey = null, accountId = null) {
     const q = issueKey
       ? route`/rest/api/3/mypermissions?issueKey=${issueKey}&permissions=${permission}`
       : route`/rest/api/3/mypermissions?permissions=${permission}`;
-    const res = await api.asUser().requestJira(q);
-    if (!res.ok) return false;
-    const data = await parseJson(res);
-    return Boolean(data?.permissions?.[permission]?.havePermission);
+    return asUserOrApp(
+      issueKey && accountId,
+      async () => {
+        const res = await api.asUser().requestJira(q);
+        if (!res.ok) return false;
+        const data = await parseJson(res);
+        return Boolean(data?.permissions?.[permission]?.havePermission);
+      },
+      async () => (await keysAllowedForAccount(accountId, permission, [issueKey])).includes(issueKey)
+    );
+  },
+
+  async visibleIssueKeys(issueKeys, accountId = null) {
+    return asUserOrApp(
+      accountId,
+      async () => (await bulkFetch(api.asUser(), issueKeys)).map((i) => i.key),
+      () => keysAllowedForAccount(accountId, 'BROWSE_PROJECTS', issueKeys)
+    );
   },
 };
+
+// Keep only the rows whose issue the viewer can browse. Any failure hides them all.
+export async function filterVisible(rows, keyOf, accountId = null) {
+  const keys = [...new Set(rows.map(keyOf).filter(Boolean))];
+  if (keys.length === 0) return [];
+  try {
+    const visible = new Set(await jiraClient.visibleIssueKeys(keys, accountId));
+    return rows.filter((r) => visible.has(keyOf(r)));
+  } catch (err) {
+    if (isMissingConsent(err)) throw err;
+    logError('visibility check', null, err);
+    return [];
+  }
+}

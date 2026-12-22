@@ -2,9 +2,8 @@ import React, { useEffect, useState } from 'react';
 import { Box, Stack, Inline, Text } from '@atlaskit/primitives';
 import Heading from '@atlaskit/heading';
 import Button, { ButtonGroup } from '@atlaskit/button';
-import Lozenge from '@atlaskit/lozenge';
 import { token } from '@atlaskit/tokens';
-import { FlagBadge } from './FlagBadge';
+import { FlagBadge, OutcomeLozenge } from './FlagBadge';
 
 function formatClock(ts) {
   if (!ts) return '--:--:--';
@@ -93,10 +92,10 @@ export function AgentPanel({ agentKey, data, isAdmin, onBlackFlag, onRestore, on
                 <Text size="small" className="pw-tabular" color="color.text.subtle">{formatClock(ev.ts)}</Text>
                 <Text size="small" className="pw-tabular" weight="semibold">{ev.issue_key}</Text>
                 <Text size="small">{ev.field_id}</Text>
-                {Boolean(ev.reverted) && <Lozenge appearance="success">Reverted</Lozenge>}
+                <OutcomeLozenge ev={ev} />
               </Inline>
               <Inline space="space.050" alignBlock="center">
-                {!ev.reverted && ev.verdict !== 'GREEN' && ev.lane === 'trackwatch' && onRevert && (
+                {!ev.reverted && ['applied', 'revert_failed'].includes(ev.outcome) && ev.verdict !== 'GREEN' && ev.lane === 'trackwatch' && onRevert && (
                   <Button appearance="subtle" spacing="compact" onClick={() => onRevert(ev)}>Revert</Button>
                 )}
                 <FlagBadge flag={ev.verdict} />

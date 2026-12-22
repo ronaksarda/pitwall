@@ -18,6 +18,8 @@ const VERDICT_APPEARANCE = {
   BLACK: 'default',
 };
 
+const OUTCOME_LABEL = { held: 'Held', denied: 'Denied', blocked: 'Blocked', revert_failed: 'Auto-revert failed' };
+
 function formatAgo(ts) {
   if (!ts) return '';
   const sec = Math.max(0, Math.floor((Date.now() - Number(ts)) / 1000));
@@ -59,8 +61,9 @@ const IssuePanel = () => {
   const handleRevert = async (eventId) => {
     setBusyId(eventId);
     try {
-      await invoke('revert', { eventId });
+      const res = await invoke('revert', { eventId });
       await load();
+      if (res?.status !== 'REVERTED') setError(res?.message || `Not reverted: ${res?.status}`);
     } catch (err) {
       setError(err?.message || 'Revert failed.');
     } finally {
@@ -133,12 +136,15 @@ const IssuePanel = () => {
                 <Text>{ev.field_id}</Text>
                 <Text>{formatAgo(ev.ts)}</Text>
                 {Boolean(ev.reverted) && <Lozenge appearance="success">Reverted</Lozenge>}
+                {!ev.reverted && OUTCOME_LABEL[ev.outcome] && (
+                  <Lozenge appearance={ev.outcome === 'revert_failed' ? 'removed' : 'default'}>{OUTCOME_LABEL[ev.outcome]}</Lozenge>
+                )}
               </Inline>
               <Text>
                 {ev.from_str ?? ev.from_val ?? '(empty)'} to {ev.to_str ?? ev.to_val ?? '(empty)'}
               </Text>
             </Stack>
-            {!ev.reverted && ev.verdict !== 'GREEN' && (
+            {!ev.reverted && ['applied', 'revert_failed'].includes(ev.outcome) && ev.verdict !== 'GREEN' && (
               <Button
                 appearance="subtle"
                 spacing="compact"

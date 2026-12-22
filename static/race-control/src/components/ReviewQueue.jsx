@@ -6,7 +6,7 @@ import Button, { ButtonGroup } from '@atlaskit/button';
 import Lozenge from '@atlaskit/lozenge';
 import Modal, { ModalBody, ModalFooter, ModalHeader, ModalTitle } from '@atlaskit/modal-dialog';
 import { token } from '@atlaskit/tokens';
-import { FlagBadge } from './FlagBadge';
+import { FlagBadge, OutcomeLozenge } from './FlagBadge';
 
 function formatClock(ts) {
   if (!ts) return '-';
@@ -161,6 +161,7 @@ export function ReviewQueue({ queue = { held: [], violations: [], resolved: [] }
                             </span>
                             <Text>-&gt;</Text>
                             <span className="pw-diff-to pw-tabular">{ev.to_str ?? ev.to_val ?? '(empty)'}</span>
+                            <OutcomeLozenge ev={ev} />
                           </Inline>
                           <Text size="small" color="color.text.subtle">
                             {ev.agent_name || ev.actor_id} · {formatClock(ev.ts)}

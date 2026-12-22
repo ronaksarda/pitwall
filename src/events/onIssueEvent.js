@@ -2,8 +2,9 @@ import crypto from 'node:crypto';
 import { Queue } from '@forge/events';
 import { resolveActor } from '../attribution/resolve.js';
 import { evaluate } from '../policy/evaluate.js';
-import { kv, getPolicies, getAllFlags, getRegistryMap, getSettings } from '../store/kv.js';
-import { insertEvent, countByActorSince, runMigrations } from '../store/sql.js';
+import { kv, getPolicies, getRegistryMap, getSettings, agentNames, getFlag } from '../store/kv.js';
+import { insertEvent, countByWindow, loggedChangelogIds, runMigrations } from '../store/sql.js';
+import { blackFlag, isRateLimitBlack } from '../pitlane/governedUpdate.js';
 import { jiraClient } from '../jira/client.js';
 import { publishFeedEvent } from '../realtime/publish.js';
 
@@ -27,7 +28,6 @@ export async function processIssueEvent(event, { lane = 'trackwatch', bypassTrac
     : await resolveActor(event, {
         kv,
         fetchUser: jiraClient.fetchUser,
-        searchSessions: jiraClient.searchSessions,
         settings,
       });
 
@@ -39,16 +39,7 @@ export async function processIssueEvent(event, { lane = 'trackwatch', bypassTrac
   const updatedStr = event?.issue?.fields?.updated;
   const ts = updatedStr ? Date.parse(updatedStr) || Date.now() : Date.now();
 
-  // Keep baseline ADF description on created or first sighting (never overwrite post-violation)
-  if (event?.issue?.fields?.description) {
-    const existingAdf = await kv.get(`adf:${issueKey}`);
-    if (!existingAdf || event?.eventType?.includes('created')) {
-      await kv.set(`adf:${issueKey}`, event.issue.fields.description, { ttl: 86400 * 7 });
-    }
-  }
-
   const policies = await getPolicies();
-  const flags = await getAllFlags();
   const registry = await getRegistryMap();
   const agentKey = actor.agent_name || actor.actor_id;
 
@@ -70,19 +61,31 @@ export async function processIssueEvent(event, { lane = 'trackwatch', bypassTrac
     : [{ fieldId: event?.comment ? 'comment' : 'issue', from: null, to: null, fromString: null, toString: null }];
 
   const eventType = event?.eventType?.includes('deleted') ? 'delete' : 'update';
-  const priorCount = await countByActorSince(agentKey, ts - 60_000);
+  const isHuman = actor.actor_kind === 'human';
+  const names = agentNames(registry, registry[actor.actor_id] ? actor.actor_id : agentKey);
+  if (!names.includes(actor.actor_id)) names.push(actor.actor_id);
+  let flag = isHuman ? null : await getFlag(names);
+  const byWindow = isHuman ? {} : await countByWindow(policies, names, ts, flag?.since);
+
+  // shortcut: two copies delivered at the same instant can both pass, add a unique key if that is ever seen
+  const changelogIdOf = (fieldId) => (event?.changelog?.id ? `${event.changelog.id}:${fieldId}` : null);
+  const logged = await loggedChangelogIds(items.map((it) => changelogIdOf(it.fieldId || it.field || 'issue')).filter(Boolean));
   const createdIds = [];
 
   for (let i = 0; i < items.length; i += 1) {
     const item = items[i];
     const fieldId = item.fieldId || item.field || 'issue';
-    const toStatus = fieldId === 'status' ? (item.toString || null) : null;
+    if (logged.has(changelogIdOf(fieldId))) continue;
+    // A missing key would return the inherited Object.prototype.toString function
+    const toStr = Object.hasOwn(item, 'toString') ? item.toString : null;
+    const toStatus = fieldId === 'status' ? toStr : null;
 
-    const evalRes = evaluate(
+    // Humans are logged, never judged: no policy, flag or revert applies to them
+    const evalRes = isHuman ? { verdict: 'GREEN', action: null, policyIds: [], reasons: [] } : evaluate(
       {
         lane,
         agentKey,
-        actorId: actor.actor_id,
+        actorId: names[0],
         projectKey,
         issueKey,
         eventType,
@@ -92,8 +95,8 @@ export async function processIssueEvent(event, { lane = 'trackwatch', bypassTrac
         blackFlagAll: settings.blackFlagAll,
       },
       policies,
-      { changesInWindow: priorCount + i },
-      flags
+      { byWindow, changesInWindow: i },
+      { [agentKey]: flag }
     );
 
     const row = {
@@ -109,14 +112,15 @@ export async function processIssueEvent(event, { lane = 'trackwatch', bypassTrac
       project_key: projectKey,
       event_type: eventType,
       field_id: fieldId,
-      changelog_id: event?.changelog?.id ? `${event.changelog.id}:${fieldId}` : null,
+      changelog_id: changelogIdOf(fieldId),
       from_val: item.from ?? null,
       to_val: item.to ?? null,
       from_str: item.fromString ?? null,
-      to_str: item.toString ?? null,
+      to_str: toStr ?? null,
       verdict: evalRes.verdict,
       policy_ids: evalRes.policyIds,
       reasons: evalRes.reasons,
+      outcome: 'applied',
       reverted: 0,
     };
 
@@ -124,7 +128,10 @@ export async function processIssueEvent(event, { lane = 'trackwatch', bypassTrac
     createdIds.push(row.id);
 
     if (evalRes.action === 'REVERT' || evalRes.verdict === 'BLACK') {
-      await revertQueue.push({ body: { type: 'revert', eventId: row.id, by: 'pitwall-auto' } });
+      await revertQueue.push({ body: { type: 'revert', eventId: row.id, issueKey, by: 'pitwall-auto' } });
+    }
+    if (isRateLimitBlack(evalRes)) {
+      flag = await blackFlag({ agentName: names[0], reason: evalRes.reasons.join('; ') }, { accountId: 'pitwall-auto' }, { skipPermCheck: true });
     }
     await publishFeedEvent({ id: row.id, verdict: evalRes.verdict, issueKey });
   }

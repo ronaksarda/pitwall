@@ -1,0 +1,171 @@
+// In-memory stand-ins for the @forge/* packages, so the real backend modules can run under node --test.
+import { registerHooks } from 'node:module';
+import { DatabaseSync } from 'node:sqlite';
+
+export const state = {};
+
+export function reset() {
+  Object.assign(state, {
+    kv: new Map(),
+    db: new DatabaseSync(':memory:'),
+    migrationError: null,
+    sqlError: null,
+    issues: {},
+    statuses: { 1: 'To Do', 3: 'In Progress', 9: 'Done' },
+    priorities: { 1: 'Highest', 3: 'Medium' },
+    users: {},
+    readError: null,
+    userError: null, // thrown by every asUser call
+    appCheck: null, // issue keys the app-side permission check allows; null: no answer (403)
+    canEdit: true,
+    isAdmin: true,
+    visible: null, // null: the viewer can browse everything
+    writes: [],
+    requests: [],
+    queue: [],
+    published: [],
+    publishError: null,
+    chat: async () => ({ choices: [] }),
+    models: [],
+    logs: [],
+  });
+}
+reset();
+
+console.error = (...args) => state.logs.push(args.map(String).join(' '));
+
+const reply = (status, body) => ({ ok: status < 400, status, text: async () => (body === undefined ? '' : JSON.stringify(body)) });
+const idOf = (key) => 10000 + Object.keys(state.issues).indexOf(key);
+const byName = (map, ref) => {
+  const id = ref.id ?? Object.keys(map).find((k) => map[k] === ref.name);
+  return { id: String(id), name: map[id] };
+};
+
+async function requestJira(asUser, url, opts = {}) {
+  if (asUser && state.userError) throw state.userError;
+  const body = opts.body ? JSON.parse(opts.body) : null;
+  state.requests.push({ asUser, url, body });
+  const [path, query = ''] = url.replace('/rest/api/3/', '').split('?');
+  const params = new URLSearchParams(query);
+  if (path === 'mypermissions') {
+    const name = params.get('permissions');
+    return reply(200, { permissions: { [name]: { havePermission: name === 'ADMINISTER' ? state.isAdmin : state.canEdit } } });
+  }
+  if (path === 'permissions/check') {
+    if (!state.appCheck) return reply(403);
+    const [{ permissions, issues }] = body.projectPermissions;
+    const allowed = state.appCheck.map(idOf);
+    return reply(200, { projectPermissions: [{ permission: permissions[0], issues: issues.filter((i) => allowed.includes(i)) }] });
+  }
+  if (path === 'issue/bulkfetch') {
+    const keys = body.issueIdsOrKeys.filter((k) => !asUser || !state.visible || state.visible.includes(k));
+    return reply(200, { issues: keys.map((key) => ({ id: String(idOf(key)), key })) });
+  }
+  if (path === 'search/jql') return reply(200, { issues: Object.keys(state.issues).map((key) => ({ key })) });
+  if (path === 'user') {
+    const user = state.users[params.get('accountId')];
+    return user ? reply(200, user) : reply(500);
+  }
+  if (path.startsWith('status/')) {
+    const name = state.statuses[path.slice(7)];
+    return name ? reply(200, { id: path.slice(7), name }) : reply(404);
+  }
+  const m = path.match(/^issue\/([^/]+)(\/transitions)?$/);
+  const issue = m && state.issues[m[1]];
+  if (!issue) return reply(m ? 404 : 200, m ? undefined : {});
+  if (m[2] && !body) {
+    return reply(200, { transitions: Object.entries(state.statuses).map(([id, name]) => ({ id: `t${id}`, to: { id, name } })) });
+  }
+  if (!body) return state.readError ? reply(state.readError) : reply(200, { key: m[1], fields: issue });
+  const trace = opts.headers['X-Atlassian-Webhook-Trace'];
+  state.writes.push({ key: m[1], body, trace });
+  if (m[2]) {
+    const id = body.transition.id.slice(1);
+    issue.status = { id, name: state.statuses[id] };
+  } else {
+    Object.assign(issue, body.fields);
+    if (body.fields.priority) issue.priority = byName(state.priorities, body.fields.priority);
+  }
+  return reply(204);
+}
+
+class Query {
+  where(_k, cond) { this.prefix = cond.prefix; return this; }
+  cursor(c) { this.start = Number(c); return this; }
+  limit(n) { this.n = n; return this; }
+  async getMany() {
+    const all = [...state.kv].filter(([k]) => k.startsWith(this.prefix)).sort();
+    const start = this.start || 0;
+    const end = start + this.n;
+    return {
+      results: all.slice(start, end).map(([key, value]) => ({ key, value: structuredClone(value) })),
+      nextCursor: end < all.length ? String(end) : undefined,
+    };
+  }
+}
+
+const prepare = (query) => {
+  let params = [];
+  return {
+    bindParams(...p) { params = p; return this; },
+    async execute() {
+      if (state.sqlError) throw state.sqlError;
+      const stmt = state.db.prepare(query);
+      return { rows: /^\s*SELECT/i.test(query) ? stmt.all(...params).map((r) => ({ ...r })) : (stmt.run(...params), []) };
+    },
+  };
+};
+const migrationRunner = {
+  enqueue(_name, ddl) { this.ddl = ddl; return this; },
+  async run() {
+    if (state.migrationError) throw state.migrationError;
+    state.db.exec(this.ddl.replace(/,\s*INDEX \w+ \([^)]*\)/g, ''));
+  },
+};
+
+class Resolver {
+  defs = {};
+  define(name, fn) { this.defs[name] = fn; return this; }
+  getDefinitions() { return (name, payload = {}, accountId = 'viewer') => this.defs[name]({ payload, context: { accountId } }); }
+}
+
+globalThis.__forge = {
+  '@forge/api': {
+    default: {
+      asApp: () => ({ requestJira: (url, o) => requestJira(false, url, o) }),
+      asUser: () => ({ requestJira: (url, o) => requestJira(true, url, o) }),
+    },
+    route: (s, ...v) => String.raw({ raw: s }, ...v.map(encodeURIComponent)),
+  },
+  '@forge/kvs': {
+    kvs: {
+      get: async (k) => structuredClone(state.kv.get(k)),
+      set: async (k, v) => { state.kv.set(k, structuredClone(v)); },
+      delete: async (k) => { state.kv.delete(k); },
+      query: () => new Query(),
+    },
+    WhereConditions: { beginsWith: (prefix) => ({ prefix }) },
+  },
+  '@forge/sql': { sql: { prepare }, migrationRunner },
+  '@forge/events': { Queue: class { async push(x) { state.queue.push(x.body); } } },
+  '@forge/realtime': {
+    publishGlobal: async (_c, p) => {
+      if (state.publishError) throw state.publishError;
+      state.published.push(JSON.parse(p));
+    },
+  },
+  '@forge/llm': { chat: (...a) => state.chat(...a), list: async () => ({ models: state.models }) },
+  '@forge/resolver': { default: Resolver },
+};
+
+registerHooks({
+  resolve: (spec, ctx, next) => (globalThis.__forge[spec] ? { url: `forge-fake:${spec}`, shortCircuit: true } : next(spec, ctx)),
+  load(url, ctx, next) {
+    if (!url.startsWith('forge-fake:')) return next(url, ctx);
+    const spec = url.slice('forge-fake:'.length);
+    const source = Object.keys(globalThis.__forge[spec])
+      .map((n) => `export ${n === 'default' ? 'default' : `const ${n} =`} globalThis.__forge['${spec}'].${n};`)
+      .join('\n');
+    return { format: 'module', source, shortCircuit: true };
+  },
+});

@@ -4,7 +4,7 @@ Jira now lets you assign work to AI agents. Pit Wall is the race control that ke
 
 ## Two-Lane Governance
 - **Pit Lane (governed)**: Agents call `governed-update` (via Race Engineer Rovo agent, Rovo Studio, or `rovo:mcp`). Pit Wall evaluates policy before writing: `APPLIED` (GREEN), `HELD_FOR_APPROVAL` (YELLOW, human-only Approve/Deny in Race Control), or `DENIED` (RED/BLACK).
-- **Track Watch (passive)**: Forge product triggers + 4-signal attribution engine (`pitwall-*` trace routing, Agent Registry, `/user` `accountType`, optional Agent Sessions) log direct edits to Forge SQL (`agent_events`), auto-revert violations, and enforce `jira:workflowValidator` on transitions.
+- **Track Watch (passive)**: Forge product triggers + 3-signal attribution engine (`pitwall-*` trace routing, Agent Registry, `/user` `accountType`) log direct edits to Forge SQL (`agent_events`), auto-revert violations, and enforce `jira:workflowValidator` on transitions.
 
 ## Setup (Fresh Jira Site)
 1. Install Pit Wall from the Distribution share link (requires Jira Site Admin).

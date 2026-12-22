@@ -17,7 +17,7 @@ import { invoke } from '@forge/bridge';
 const AdminPage = () => {
   const [policies, setPolicies] = useState([]);
   const [registry, setRegistry] = useState({});
-  const [settings, setSettings] = useState({ blackFlagAll: false, logHumans: false, enableSessionsSignal: true });
+  const [settings, setSettings] = useState({ blackFlagAll: false, logHumans: false });
   const [agentKey, setAgentKey] = useState('');
   const [displayName, setDisplayName] = useState('');
   const [trust, setTrust] = useState({ label: 'rookie', value: 'rookie' });
@@ -37,7 +37,7 @@ const AdminPage = () => {
       ]);
       setPolicies(pRes?.policies || []);
       setRegistry(rRes?.registry || {});
-      setSettings(sRes || { blackFlagAll: false, logHumans: false, enableSessionsSignal: true });
+      setSettings(sRes || { blackFlagAll: false, logHumans: false });
     } catch (err) {
       setMsg({ type: 'error', text: err?.message || 'Failed to load Stewards Room.' });
     }
@@ -183,15 +183,6 @@ const AdminPage = () => {
             }
           />
           <Text weight="bold">Black-flag all agents</Text>
-        </Inline>
-        <Inline space="space.200" alignBlock="center">
-          <Toggle
-            isChecked={Boolean(settings.enableSessionsSignal)}
-            onChange={() =>
-              updateSetting({ enableSessionsSignal: !settings.enableSessionsSignal }, 'Updated Rovo sessions signal.')
-            }
-          />
-          <Text>Enable Rovo Agent Sessions attribution signal</Text>
         </Inline>
         <Inline space="space.200" alignBlock="center">
           <Toggle

@@ -8,6 +8,9 @@ import { processIssueEvent } from '../events/onIssueEvent.js';
 import { executeRevert } from '../revert/revert.js';
 import { publishFeedEvent } from '../realtime/publish.js';
 
+// Internal path: the resolver has already checked for a Jira admin
+const DEMO_WRITE = { attributionSource: 'demo', skipPermCheck: true };
+
 async function findPriyaAccountId(fallbackId) {
   try {
     const users = await jiraClient.searchUsers('Priya');
@@ -36,8 +39,8 @@ export async function runDemoScene(scene = 'all', ctx = {}) {
   if (scene === 'reset') {
     await savePolicies(DEFAULT_POLICIES);
     await deleteDemoEvents();
-    const approvals = await kv.listByPrefix('approval:', 50);
-    for (const a of approvals) await kv.del(a.key);
+    const approvals = await kv.listByPrefix('approval:');
+    for (const a of approvals) if (a.value?.attributionSource === 'demo') await kv.del(a.key);
     await restoreAgent({ agentName: 'release-bot' }, ctx, { skipPermCheck: true });
     await restoreAgent({ agentName: 'rovo-triage-agent' }, ctx, { skipPermCheck: true });
     await restoreAgent({ agentName: 'docs-writer' }, ctx, { skipPermCheck: true });
@@ -71,10 +74,9 @@ export async function runDemoScene(scene = 'all', ctx = {}) {
         field: 'priority',
         newValue: 'Highest',
         reason: 'customer escalation',
-        attributionSource: 'demo',
-        skipUserPermCheck: true,
       },
-      { accountId: priyaId === ctx?.accountId ? 'priya-demo-requester' : priyaId }
+      { accountId: priyaId === ctx?.accountId ? 'priya-demo-requester' : priyaId },
+      DEMO_WRITE
     );
     results.push({ scene: 2, status: holdRes.message });
   }
@@ -163,10 +165,9 @@ export async function runDemoScene(scene = 'all', ctx = {}) {
         field: 'summary',
         newValue: cleanIssue?.fields?.summary || 'Validate incident review queue triage',
         reason: 'clarify acceptance criteria',
-        attributionSource: 'demo',
-        skipUserPermCheck: true,
       },
-      ctx
+      ctx,
+      DEMO_WRITE
     );
     await governedUpdate(
       {
@@ -175,10 +176,9 @@ export async function runDemoScene(scene = 'all', ctx = {}) {
         field: 'labels',
         newValue: ['customer'],
         reason: 'tag customer feedback',
-        attributionSource: 'demo',
-        skipUserPermCheck: true,
       },
-      ctx
+      ctx,
+      DEMO_WRITE
     );
     results.push({ scene: 6, status: `Docs Writer & Claude (MCP) GREEN writes on ${cleanKey}` });
   }

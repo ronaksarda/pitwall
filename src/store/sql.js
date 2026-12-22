@@ -1,4 +1,6 @@
 import { sql, migrationRunner } from '@forge/sql';
+import { rateWindow } from '../policy/evaluate.js';
+import { logError } from '../log.js';
 
 const CREATE_AGENT_EVENTS = `CREATE TABLE IF NOT EXISTS agent_events (
   id VARCHAR(36) PRIMARY KEY,
@@ -21,13 +23,18 @@ const CREATE_AGENT_EVENTS = `CREATE TABLE IF NOT EXISTS agent_events (
   verdict VARCHAR(16) NOT NULL,
   policy_ids TEXT,
   reasons TEXT,
+  outcome VARCHAR(16) NOT NULL DEFAULT 'applied',
   reverted TINYINT DEFAULT 0,
   reverted_by VARCHAR(128),
   reverted_at BIGINT,
   INDEX idx_ts (ts),
   INDEX idx_actor_ts (actor_id, ts),
-  INDEX idx_issue_ts (issue_key, ts)
+  INDEX idx_issue_ts (issue_key, ts),
+  INDEX idx_changelog (changelog_id)
 )`;
+
+// outcome: applied | held | denied | blocked | revert_failed (applied, but the auto-revert did not go through)
+export const NOT_APPLIED = ['held', 'denied', 'blocked'];
 
 let migrated = false;
 let migratePromise = null;
@@ -47,8 +54,9 @@ async function ensureMigrated() {
   }
   try {
     await migratePromise;
-  } catch {
-    migrated = true;
+  } catch (err) {
+    // Not marked as migrated: the next call retries, and this query reports its own error if the table is missing.
+    logError('SQL migration', null, err);
   }
 }
 
@@ -60,8 +68,8 @@ export async function insertEvent(row) {
         id, ts, actor_id, actor_kind, agent_name, on_behalf_of, attribution_source,
         lane, issue_key, project_key, event_type, field_id, changelog_id,
         from_val, to_val, from_str, to_str, verdict, policy_ids, reasons,
-        reverted, reverted_by, reverted_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        outcome, reverted, reverted_by, reverted_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     )
     .bindParams(
       row.id,
@@ -84,11 +92,29 @@ export async function insertEvent(row) {
       row.verdict,
       JSON.stringify(row.policy_ids || []),
       JSON.stringify(row.reasons || []),
+      row.outcome || 'applied',
       row.reverted ? 1 : 0,
       row.reverted_by ?? null,
       row.reverted_at ?? null
     )
     .execute();
+}
+
+function agentClause(agent) {
+  const names = [].concat(agent);
+  const marks = names.map(() => '?').join(', ');
+  return { clause: `(agent_name IN (${marks}) OR actor_id IN (${marks}))`, params: [...names, ...names] };
+}
+
+// Which of these changelog ids are already logged: Jira can deliver one event twice.
+export async function loggedChangelogIds(ids) {
+  if (ids.length === 0) return new Set();
+  await ensureMigrated();
+  const res = await sql
+    .prepare(`SELECT changelog_id FROM agent_events WHERE changelog_id IN (${ids.map(() => '?').join(', ')})`)
+    .bindParams(...ids)
+    .execute();
+  return new Set((res?.rows || []).map((r) => r.changelog_id));
 }
 
 export async function listEvents({
@@ -109,8 +135,9 @@ export async function listEvents({
   const params = [sinceMs];
 
   if (agent) {
-    clauses.push('(agent_name = ? OR actor_id = ?)');
-    params.push(agent, agent);
+    const byAgent = agentClause(agent);
+    clauses.push(byAgent.clause);
+    params.push(...byAgent.params);
   }
   if (issueKey) {
     clauses.push('issue_key = ?');
@@ -144,20 +171,40 @@ export async function getLatestFlaggedEventByIssue(issueKey) {
   await ensureMigrated();
   const res = await sql
     .prepare(
-      "SELECT * FROM agent_events WHERE issue_key = ? AND reverted = 0 AND verdict IN ('YELLOW','RED','BLACK') ORDER BY ts DESC LIMIT 1"
+      "SELECT * FROM agent_events WHERE issue_key = ? AND reverted = 0 AND outcome IN ('applied','revert_failed') AND verdict IN ('YELLOW','RED','BLACK') ORDER BY ts DESC LIMIT 1"
     )
     .bindParams(issueKey)
     .execute();
   return res?.rows?.[0] || null;
 }
 
-export async function countByActorSince(agentOrActorId, sinceMs) {
+export async function countByActorSince(agent, sinceMs) {
   await ensureMigrated();
+  const { clause, params } = agentClause(agent);
   const res = await sql
-    .prepare('SELECT COUNT(*) AS cnt FROM agent_events WHERE (agent_name = ? OR actor_id = ?) AND ts >= ?')
-    .bindParams(agentOrActorId, agentOrActorId, Number(sinceMs))
+    .prepare(`SELECT COUNT(*) AS cnt FROM agent_events WHERE ${clause} AND ts >= ?`)
+    .bindParams(...params, Number(sinceMs))
     .execute();
   return Number(res?.rows?.[0]?.cnt || 0);
+}
+
+// Changes per rate_limit window ({ minutes: count }); edits from before a restore do not count again.
+export async function countByWindow(policies, agent, now, restoredAt = 0) {
+  const out = {};
+  for (const rule of policies) {
+    if (!rule?.enabled || rule.type !== 'rate_limit') continue;
+    const minutes = rateWindow(rule);
+    out[minutes] ??= await countByActorSince(agent, Math.max(now - minutes * 60_000, restoredAt));
+  }
+  return out;
+}
+
+export async function setOutcome(id, outcome, written = null) {
+  await ensureMigrated();
+  await sql
+    .prepare(`UPDATE agent_events SET outcome = ?${written ? ', to_val = ?, to_str = ?' : ''} WHERE id = ?`)
+    .bindParams(outcome, ...(written ? [written.val, written.str] : []), id)
+    .execute();
 }
 
 export async function markReverted(id, by, at) {

@@ -1,33 +1,49 @@
 import crypto from 'node:crypto';
-import { kv, getPolicies, getAllFlags, getRegistryMap, getSettings } from '../store/kv.js';
+import { kv, getPolicies, getRegistryMap, getSettings, agentNames, getFlag } from '../store/kv.js';
 import { insertEvent } from '../store/sql.js';
+import { jiraClient } from '../jira/client.js';
+import { logError } from '../log.js';
+
+const APPROVAL_WINDOW_MS = 15 * 60_000;
 
 function matches(list, val) {
   return !Array.isArray(list) || list.length === 0 || list.includes('*') || list.includes(val);
 }
 
-export async function agentGate({ issue, user, transition }) {
+// The only place that knows the validator payload. Jira documents only ids on to/from, and no from on create.
+function readPayload({ issue, user, transition }) {
+  return {
+    issueKey: issue?.key || '',
+    accountId: user?.accountId || '',
+    from: { id: String(transition?.from?.id || ''), name: transition?.from?.name || '' },
+    to: { id: String(transition?.to?.id || ''), name: transition?.to?.name || '' },
+  };
+}
+
+export async function agentGate(payload) {
+  const { issueKey, accountId, from, to } = readPayload(payload || {});
   try {
-    const accountId = user?.accountId || '';
-    const [registry, flag, regMap, settings, policies, flags] = await Promise.all([
-      kv.get(`registry:${accountId}`),
-      kv.get(`flag:${accountId}`),
-      getRegistryMap(),
+    const registry = await getRegistryMap();
+    // Only known agents are gated: nothing here may ever block a human, not even Black Flag All.
+    if (!registry[accountId]) return { result: true };
+
+    const [settings, policies, flag] = await Promise.all([
       getSettings(),
       getPolicies(),
-      getAllFlags(),
+      getFlag(agentNames(registry, accountId)),
     ]);
-    const isRegistered = Boolean(registry || regMap?.[accountId]);
     const isBlack = settings.blackFlagAll || flag?.state === 'BLACK';
 
-    if (!isRegistered && !isBlack) {
-      return { result: true };
+    if (!to.name && to.id) {
+      // A failed lookup must not let a black-flagged agent through.
+      to.name = await jiraClient.getStatusName(to.id).catch((err) => {
+        logError('agentGate status lookup', issueKey, err);
+        return '';
+      });
     }
 
-    const projectKey = (issue?.key || '').split('-')[0];
-    const agentName = registry?.displayName || accountId;
-    const targetName = transition?.to?.name || '';
-    const targetId = String(transition?.to?.id || '');
+    const projectKey = issueKey.split('-')[0];
+    const agentName = registry[accountId].displayName || accountId;
 
     const matchingGuard = policies.find(
       (p) =>
@@ -35,21 +51,22 @@ export async function agentGate({ issue, user, transition }) {
         p.type === 'transition_guard' &&
         (matches(p.match?.agents, accountId) || matches(p.match?.agents, agentName)) &&
         matches(p.match?.projects, projectKey) &&
-        (p.statuses || ['Done', 'Released']).some((s) => String(s).toLowerCase() === targetName.toLowerCase())
+        (p.statuses || ['Done', 'Released']).some((s) => String(s).toLowerCase() === to.name.toLowerCase())
     );
 
     if (!isBlack && !matchingGuard) {
       return { result: true };
     }
 
-    const approvals = await kv.listByPrefix('approval:', 50);
+    const approvals = await kv.listByPrefix('approval:');
     const hasApproval = approvals.some(
       ({ value: a }) =>
         a?.status === 'approved' &&
-        a?.proposal?.issueKey === issue?.key &&
+        Date.now() - a.decidedAt < APPROVAL_WINDOW_MS &&
+        a?.proposal?.issueKey === issueKey &&
         a?.proposal?.field === 'status' &&
-        (String(a.proposal.newValue).toLowerCase() === targetName.toLowerCase() ||
-          String(a.proposal.newValue) === targetId)
+        (String(a.proposal.newValue).toLowerCase() === to.name.toLowerCase() ||
+          String(a.proposal.newValue) === to.id)
     );
 
     if (hasApproval && !isBlack) {
@@ -65,18 +82,19 @@ export async function agentGate({ issue, user, transition }) {
       on_behalf_of: null,
       attribution_source: 'validator',
       lane: 'trackwatch',
-      issue_key: issue?.key || 'UNKNOWN',
+      issue_key: issueKey || 'UNKNOWN',
       project_key: projectKey || 'UNKNOWN',
       event_type: 'transition_blocked',
       field_id: 'status',
       changelog_id: null,
-      from_val: String(transition?.from?.id || ''),
-      to_val: targetId,
-      from_str: transition?.from?.name || '',
-      to_str: targetName,
-      verdict: isBlack || flags[agentName]?.state === 'BLACK' ? 'BLACK' : 'RED',
+      from_val: from.id,
+      to_val: to.id,
+      from_str: from.name,
+      to_str: to.name,
+      verdict: isBlack ? 'BLACK' : 'RED',
       policy_ids: [matchingGuard?.id || 'black-flag'],
-      reasons: [`Blocked transition to ${targetName || targetId} by workflow validator`],
+      reasons: [`Blocked transition to ${to.name || to.id} by workflow validator`],
+      outcome: 'blocked',
       reverted: 0,
     });
 
@@ -84,7 +102,9 @@ export async function agentGate({ issue, user, transition }) {
       result: false,
       errorMessage: 'Pit Wall: agent transitions to Done need human approval (Pit Stop).',
     };
-  } catch {
+  } catch (err) {
+    // Allow on internal error, so Pit Wall can never freeze a customer's workflow.
+    logError('agentGate', issueKey, err);
     return { result: true };
   }
 }

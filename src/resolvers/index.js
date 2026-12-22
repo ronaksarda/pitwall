@@ -7,9 +7,13 @@ import {
   getRegistryMap,
   getSettings,
   saveSettings,
+  resolveAgentKey,
+  agentNames,
+  getFlag,
+  pickFlag,
 } from '../store/kv.js';
-import { listEvents, towerStats, getEventById, markReverted } from '../store/sql.js';
-import { jiraClient } from '../jira/client.js';
+import { listEvents, towerStats, getEventById, markReverted, NOT_APPLIED } from '../store/sql.js';
+import { jiraClient, filterVisible } from '../jira/client.js';
 import { publishFeedEvent } from '../realtime/publish.js';
 import { executeRevert } from '../revert/revert.js';
 import {
@@ -48,6 +52,8 @@ function buildSectors(events, agentKey, policies = []) {
   };
 }
 
+const eventKey = (e) => e.issue_key;
+
 resolver.define('getTower', async ({ payload }) => {
   const sinceMinutes = Math.min(Math.max(Number(payload?.sinceMinutes) || 1440, 1), 10080);
   const [stats, flags, registry, events, settings, policies] = await Promise.all([
@@ -59,11 +65,13 @@ resolver.define('getTower', async ({ payload }) => {
     getPolicies(),
   ]);
 
+  const visible = await filterVisible(events, eventKey);
+
   const rows = stats.map((s) => {
     const key = s.agent_key;
-    const reg = registry[key] || registry[s.actor_id] || {};
-    const flag = flags[key] || flags[s.actor_id] || { state: 'GREEN' };
-    const latest = events.find((e) => (e.agent_name || e.actor_id) === key);
+    const reg = registry[resolveAgentKey(registry, key)] || registry[s.actor_id] || {};
+    const flag = pickFlag(flags, [...agentNames(registry, key), s.actor_id]) || { state: 'GREEN' };
+    const latest = visible.find((e) => (e.agent_name || e.actor_id) === key);
     return {
       agentKey: key,
       displayName: reg.displayName || key,
@@ -93,7 +101,7 @@ resolver.define('getFeed', async ({ payload }) => {
     agent: payload?.agent || null,
     limit,
   });
-  return { events };
+  return { events: await filterVisible(events, eventKey) };
 });
 
 resolver.define('exportAudit', async ({ payload }) => {
@@ -104,17 +112,17 @@ resolver.define('exportAudit', async ({ payload }) => {
     limit: 500,
     maxLimit: 500,
   });
-  return { events };
+  return { events: await filterVisible(events, eventKey) };
 });
 
 resolver.define('getQueue', async () => {
   const [approvals, events] = await Promise.all([
-    listAllApprovals(),
-    listEvents({ sinceMinutes: 1440, limit: 50 }),
+    listAllApprovals().then((all) => filterVisible(all, (a) => a.proposal?.issueKey)),
+    listEvents({ sinceMinutes: 1440, limit: 50 }).then((all) => filterVisible(all, eventKey)),
   ]);
   const held = approvals.filter((a) => a.status === 'pending');
   const violations = events.filter(
-    (e) => ['YELLOW', 'RED', 'BLACK'].includes(e.verdict) && !e.reverted && e.lane === 'trackwatch'
+    (e) => ['YELLOW', 'RED', 'BLACK'].includes(e.verdict) && !e.reverted && !NOT_APPLIED.includes(e.outcome) && e.lane === 'trackwatch'
   );
   const resolved = [
     ...approvals.filter((a) => a.status !== 'pending'),
@@ -171,7 +179,6 @@ resolver.define('saveSettings', async ({ payload }) => {
   const isAdmin = await jiraClient.checkPermission('ADMINISTER');
   if (!isAdmin) throw new Error('Jira Administrator permission required.');
   return saveSettings({
-    ...(payload?.enableSessionsSignal !== undefined ? { enableSessionsSignal: Boolean(payload.enableSessionsSignal) } : {}),
     ...(payload?.logHumans !== undefined ? { logHumans: Boolean(payload.logHumans) } : {}),
     ...(payload?.blackFlagAll !== undefined ? { blackFlagAll: Boolean(payload.blackFlagAll) } : {}),
   });
@@ -179,16 +186,18 @@ resolver.define('saveSettings', async ({ payload }) => {
 
 resolver.define('getAgent', async ({ payload }) => {
   const agentKey = payload?.agentKey;
-  const [events, flag, registry] = await Promise.all([
-    listEvents({ agent: agentKey, sinceMinutes: 1440, limit: 20 }),
-    kv.get(`flag:${agentKey}`),
-    kv.get(`registry:${agentKey}`),
+  const registry = await getRegistryMap();
+  const names = agentNames(registry, agentKey);
+  const [events, flag] = await Promise.all([
+    listEvents({ agent: names, sinceMinutes: 1440, limit: 20 }).then((all) => filterVisible(all, eventKey)),
+    getFlag(names),
   ]);
-  return { agentKey, flag: flag || { state: 'GREEN' }, registry: registry || null, events };
+  return { agentKey, flag: flag || { state: 'GREEN' }, registry: registry[names[0]] || null, events };
 });
 
 resolver.define('stewardReport', async ({ payload }) => {
-  return generateStewardReport({ agentName: payload?.agentKey || null, sinceMinutes: 1440 });
+  const agentName = payload?.agentKey ? agentNames(await getRegistryMap(), payload.agentKey) : null;
+  return generateStewardReport({ agentName, sinceMinutes: 1440 });
 });
 
 resolver.define('getPolicies', async () => {

@@ -1,35 +1,45 @@
 import crypto from 'node:crypto';
+import { NOT_APPLIED } from '../store/sql.js';
 
 /**
- * Pure revert planner from an agent_events row + optional ADF snapshot.
+ * Pure revert planner from an agent_events row.
+ * Jira may leave fromString null and put the value in from (or the reverse), so never treat one missing side as empty.
  */
-export function planRevert(row, adfSnapshot = null) {
+export function planRevert(row) {
   if (!row) return { kind: 'manual', why: 'Missing event row' };
   if (row.event_type === 'delete' || row.event_type === 'avi:jira:deleted:issue') {
     return { kind: 'irreversible' };
   }
 
   const field = row.field_id;
+  const priorText = row.from_str ?? row.from_val;
+  // Jira writes "was empty" as null on both sides; a name without its id is a value we cannot restore.
+  const idLost = !row.from_val && Boolean(row.from_str);
+  const unknown = { kind: 'manual', why: `Manual revert needed: the previous ${field} was not recorded` };
   switch (field) {
     case 'summary':
-      return { kind: 'put', body: { summary: row.from_str ?? '' } };
+      return priorText ? { kind: 'put', body: { summary: priorText } } : unknown;
     case 'priority':
       return row.from_val
         ? { kind: 'put', body: { priority: { id: String(row.from_val) } } }
         : { kind: 'manual', why: 'Missing prior priority id' };
     case 'assignee':
+      if (idLost) return unknown;
       return {
         kind: 'put',
         body: { assignee: row.from_val ? { accountId: String(row.from_val) } : null },
       };
     case 'labels':
+      if (priorText == null) return unknown;
       return {
         kind: 'put',
-        body: { labels: (row.from_str || '').split(' ').filter(Boolean) },
+        body: { labels: priorText.split(' ').filter(Boolean) },
       };
     case 'duedate':
+      if (idLost) return unknown;
       return { kind: 'put', body: { duedate: row.from_val || null } };
     case 'fixVersions': {
+      if (idLost) return unknown;
       const ids = row.from_val
         ? String(row.from_val).split(',').map((s) => s.trim()).filter(Boolean).map((id) => ({ id }))
         : [];
@@ -42,10 +52,7 @@ export function planRevert(row, adfSnapshot = null) {
         toStatusName: row.from_str || null,
       };
     case 'description':
-      if (adfSnapshot && typeof adfSnapshot === 'object') {
-        return { kind: 'put', body: { description: adfSnapshot } };
-      }
-      return { kind: 'manual', why: 'Manual revert needed: no ADF description snapshot' };
+      return { kind: 'manual', why: 'Manual revert needed: restore the description from the issue history' };
     default:
       return { kind: 'manual', why: `Unsupported field for auto-revert: ${field}` };
   }
@@ -82,13 +89,16 @@ export async function executeRevert(eventId, byAccountId, deps) {
   const row = await sql.getEventById(eventId);
   if (!row) return { status: 'NOT_FOUND', message: `Event ${eventId} not found` };
 
+  if (NOT_APPLIED.includes(row.outcome)) {
+    return { status: 'NOT_APPLIED', message: `Nothing to revert: this change was ${row.outcome} and never applied` };
+  }
+
   const guardKey = row.changelog_id ? `revert:${row.changelog_id}` : `revert:ev:${row.id}`;
   if (await kv.get(guardKey)) {
     return { status: 'ALREADY_REVERTED', eventId: row.id };
   }
 
-  const adfSnapshot = row.field_id === 'description' ? await kv.get(`adf:${row.issue_key}`) : null;
-  const plan = planRevert(row, adfSnapshot);
+  const plan = planRevert(row);
   if (plan.kind === 'irreversible') {
     return { status: 'irreversible', message: 'Issue deletion cannot be reverted' };
   }
@@ -96,14 +106,12 @@ export async function executeRevert(eventId, byAccountId, deps) {
     return { status: 'manual', message: plan.why };
   }
 
-  // Stale check against live Jira issue (skip for ADF description)
-  if (row.field_id !== 'description') {
-    const issue = await jira.getIssue(row.issue_key);
-    const liveVal = extractLiveFieldValue(row.field_id, issue?.fields);
-    const expectedVal = row.field_id === 'labels' ? (row.to_str || '') : (row.to_val ?? null);
-    if (String(liveVal ?? '') !== String(expectedVal ?? '')) {
-      return { status: 'manual', message: `Manual revert needed: ${row.field_id} changed since agent edit` };
-    }
+  // Stale check against live Jira issue: labels and summary compare as text, the rest by id
+  const issue = await jira.getIssue(row.issue_key);
+  const liveVal = extractLiveFieldValue(row.field_id, issue?.fields);
+  const expectedVal = ['labels', 'summary'].includes(row.field_id) ? row.to_str ?? row.to_val : row.to_val ?? row.to_str;
+  if (String(liveVal ?? '') !== String(expectedVal ?? '')) {
+    return { status: 'manual', message: `Manual revert needed: ${row.field_id} changed since agent edit` };
   }
 
   let chosenTransition = null;

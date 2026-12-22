@@ -16,8 +16,13 @@ function pickHigherAction(current, next) {
   return ACTION_RANK[next] > ACTION_RANK[current] ? next : current;
 }
 
+export function rateWindow(rule) {
+  return Number(rule.windowMinutes) > 0 ? Number(rule.windowMinutes) : 1;
+}
+
 /**
- * Pure policy evaluator.
+ * Pure policy evaluator. stats.byWindow holds logged changes per rate window in minutes,
+ * stats.changesInWindow adds changes that are not logged yet.
  */
 export function evaluate(input, policies = [], stats = {}, flags = {}) {
   const {
@@ -101,17 +106,18 @@ export function evaluate(input, policies = [], stats = {}, flags = {}) {
       }
     } else if (rule.type === 'rate_limit') {
       const limit = Number(rule.limit ?? 6);
-      const prior = Number(stats?.changesInWindow ?? 0);
+      const minutes = rateWindow(rule);
+      const prior = Number(stats?.byWindow?.[minutes] ?? 0) + Number(stats?.changesInWindow ?? 0);
       if (prior >= 2 * limit) {
         hit = true;
         ruleVerdict = 'BLACK';
         ruleAction = lane === 'pitlane' ? 'DENY' : 'REVERT';
-        reason = `Rate limit exceeded (${prior + 1} > ${2 * limit} in ${rule.windowMinutes || 1}m)`;
+        reason = `Rate limit exceeded (${prior + 1} > ${2 * limit} in ${minutes}m)`;
       } else if (prior >= limit) {
         hit = true;
         ruleVerdict = 'YELLOW';
         ruleAction = rule.action || 'HOLD';
-        reason = `Rate limit warning (${prior + 1} > ${limit} in ${rule.windowMinutes || 1}m)`;
+        reason = `Rate limit warning (${prior + 1} > ${limit} in ${minutes}m)`;
       }
     }
 

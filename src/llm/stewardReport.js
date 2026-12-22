@@ -1,5 +1,7 @@
 import { chat, list } from '@forge/llm';
 import { listEvents } from '../store/sql.js';
+import { filterVisible } from '../jira/client.js';
+import { logError } from '../log.js';
 
 function buildDeterministicReport(rows, agentName) {
   if (!rows || rows.length === 0) {
@@ -45,19 +47,24 @@ function buildDeterministicReport(rows, agentName) {
   ].join('\n');
 }
 
-export async function generateStewardReport({ agentName = null, sinceMinutes = 60 } = {}) {
-  const rows = await listEvents({ agent: agentName, sinceMinutes, limit: 50 });
-  const fallback = buildDeterministicReport(rows, agentName);
+export async function generateStewardReport({ agentName = null, sinceMinutes = 60, accountId = null } = {}) {
+  const rows = await filterVisible(
+    await listEvents({ agent: agentName, sinceMinutes, limit: 50 }),
+    (r) => r.issue_key,
+    accountId
+  );
+  const fallback = buildDeterministicReport(rows, [].concat(agentName)[0]);
   if (rows.length === 0) return { report: fallback, source: 'template' };
 
   try {
     let model = 'claude-sonnet-5-5';
     try {
       const available = await list();
-      const sonnet = available?.models?.find((m) => String(m.id || m).includes('sonnet'));
-      if (sonnet) model = sonnet.id || sonnet;
-    } catch {
+      const sonnet = available?.models?.find((m) => m.class === 'sonnet' && m.status === 'active');
+      if (sonnet) model = sonnet.model;
+    } catch (err) {
       // Use default claude-sonnet-5-5
+      logError('LLM model list', null, err);
     }
 
     const compactRows = rows.map((r) => ({
@@ -71,6 +78,7 @@ export async function generateStewardReport({ agentName = null, sinceMinutes = 6
       to: r.to_str ?? r.to_val,
       verdict: r.verdict,
       reasons: r.reasons,
+      outcome: r.outcome,
       reverted: Boolean(r.reverted),
     }));
 
@@ -88,12 +96,14 @@ export async function generateStewardReport({ agentName = null, sinceMinutes = 6
         },
       ],
     });
-    const text = res?.choices?.[0]?.message?.content;
+    const content = res?.choices?.[0]?.message?.content;
+    const text = Array.isArray(content) ? content.map((part) => part?.text || '').join('') : content;
     if (text && typeof text === 'string') {
       return { report: text, source: 'forge-llm' };
     }
-  } catch {
+  } catch (err) {
     // Graceful fallback
+    logError('LLM report', null, err);
   }
   return { report: fallback, source: 'template' };
 }

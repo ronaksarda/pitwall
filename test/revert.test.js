@@ -28,14 +28,22 @@ describe('revert.planRevert', () => {
     );
   });
 
-  it('plans labels PUT with null/empty guard', () => {
+  it('falls back to from_val when from_str is null, and is manual when the prior value is unknown', () => {
+    const plan = (field_id, from_str, from_val) => planRevert({ event_type: 'update', field_id, from_str, from_val });
+    assert.deepEqual(plan('summary', null, 'Old title').body, { summary: 'Old title' });
+    assert.deepEqual(plan('labels', null, 'bug p1').body, { labels: ['bug', 'p1'] });
+    assert.deepEqual(plan('labels', '', null).body, { labels: [] });
+    for (const field of ['summary', 'labels']) assert.equal(plan(field, null, null).kind, 'manual');
+    for (const field of ['assignee', 'duedate', 'fixVersions']) {
+      assert.equal(plan(field, 'Priya', null).kind, 'manual');
+      assert.equal(plan(field, null, null).kind, 'put'); // Jira's encoding of "was empty"
+    }
+  });
+
+  it('plans labels PUT with empty guard', () => {
     assert.deepEqual(
       planRevert({ event_type: 'update', field_id: 'labels', from_str: 'bug  p1 ' }),
       { kind: 'put', body: { labels: ['bug', 'p1'] } }
-    );
-    assert.deepEqual(
-      planRevert({ event_type: 'update', field_id: 'labels', from_str: null }),
-      { kind: 'put', body: { labels: [] } }
     );
   });
 
@@ -57,14 +65,8 @@ describe('revert.planRevert', () => {
     );
   });
 
-  it('plans description with and without ADF snapshot', () => {
-    const adf = { type: 'doc', version: 1, content: [] };
-    assert.deepEqual(
-      planRevert({ event_type: 'update', field_id: 'description' }, adf),
-      { kind: 'put', body: { description: adf } }
-    );
-    const manual = planRevert({ event_type: 'update', field_id: 'description' }, null);
-    assert.equal(manual.kind, 'manual');
+  it('plans description as manual', () => {
+    assert.equal(planRevert({ event_type: 'update', field_id: 'description' }).kind, 'manual');
   });
 
   it('marks delete as irreversible', () => {
