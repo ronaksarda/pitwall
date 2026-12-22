@@ -1,6 +1,6 @@
 # Pit Wall: Race Control for AI Agents in Jira
 
-Approval gates only stop agents that use them. Pit Wall also catches agents that edit Jira directly, and undoes it.
+Approval gates only stop agents that use them. Pit Wall also records direct edits made by app accounts, flags the ones that break your rules, and lets you undo them.
 
 ## Two lanes
 - **Pit Lane (before the write)**: agents call `governed-update` through the Race Engineer Rovo agent or the `rovo:mcp` tools. Pit Wall checks the rules first, then applies the change, holds it for a person, or denies it. After a write it reads the field back and says so if Jira holds something other than what was asked for. A held or denied answer names the rule, the reason and the next step the agent may take. An agent can follow up a held request with `check-approval` and read the decision and the reviewer's reason.
@@ -20,7 +20,7 @@ Approval gates only stop agents that use them. Pit Wall also catches agents that
 ## Five-minute test (no Rovo needed)
 You need to be a Jira admin, in a project where apps can create, edit and delete issues.
 
-1. Open **Apps -> Race Control**, click **Seed demo** and choose a project. It creates nine issues titled `[Pit Wall demo] ...` there and edits only those. The agents are labelled **Simulated**; the issues and edits are real. Wait for "The demo is ready".
+1. Open **Apps -> Race Control**, click **Create the demo** (**Seed demo** if agent edits are already listed) and choose a project. It creates nine issues titled `[Pit Wall demo] ...` there and edits only those. The agents are labelled **Simulated**; the issues and edits are real. Wait for "The demo is ready".
 2. `release-bot` has bulk-edited seven issues, gone over the rate limit and is marked **Over limit**. Nothing is undone yet. In the banner, click **Rewind release-bot**. With the default rate limit the preview shows 13 edits that will be undone and 1 kept, because one summary was edited again afterwards.
 3. Click **Undo 13 edits** and wait for the receipt: `13 undone, 1 kept: changed since`. Open a demo issue and check its history.
 4. In **Review Queue -> Held**, approve the hold, or deny it with a reason. In **Needs review**, revert the change by `docs-writer`.
@@ -30,7 +30,7 @@ You need to be a Jira admin, in a project where apps can create, edit and delete
 If your rate limit rule is changed or off, the demo says that `release-bot` was not marked over its limit. Rewind works on it either way.
 
 ## Setup
-1. Install Pit Wall from the Distribution share link (requires a Jira site admin).
+1. Install Pit Wall from this link: **[INSTALL LINK: TO BE ADDED]**. You need to be a Jira site admin.
 2. *(Optional)* Add the `pitwall-agent-gate` validator to your workflow's `Done` transition. It blocks registered agents that have no recent approval.
 3. *(Optional, Rovo and MCP)* Enable Rovo on the site, then enable the Pit Wall tools under **Atlassian Administration -> Apps -> Sites -> Connected apps -> Pit Wall -> Tools**, and connect a client:
    ```bash
@@ -38,7 +38,7 @@ If your rate limit rule is changed or off, the demo says that `release-bot` was 
    ```
 
 ## Limits
-- **An assistant that writes as a user looks like that user.** Pit Wall cannot tell those edits from the person's own, and never flags, blocks or undoes a person's edits.
+- **Only edits by app accounts and registered agents are detected.** An assistant that writes as a user looks like that user. Pit Wall cannot tell those edits from the person's own, and never flags, blocks or undoes a person's edits.
 - **Agent names in Pit Lane are self-declared**, unless an admin binds the name to one Atlassian account in Stewards' Room. A rate-limit breach under an unbound name is denied, but does not mark the agent Over limit.
 - **Direct edits are caught after they land.** Jira has no hook that runs before them, and its events can arrive minutes late.
 - **Not everything can be undone.** Description edits, comments and deletions cannot, nor can a status change with no transition back, a field whose old value Jira did not report, or a change that Jira logged in several parts, which can happen with fix versions.
