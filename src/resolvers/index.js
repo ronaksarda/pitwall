@@ -97,7 +97,7 @@ resolver.define('getTower', async ({ payload }) => {
     };
   });
 
-  if (receipt) receipt.agentName = registry[receipt.agentKey]?.displayName || receipt.agentKey;
+  if (receipt) receipt.agentName = registry[receipt.agentKey]?.displayName || rows.find((r) => r.agentKey === receipt.agentKey)?.displayName || receipt.agentKey;
   return { rows, blackFlagAll: settings.blackFlagAll, receipt, ...demo };
 });
 
