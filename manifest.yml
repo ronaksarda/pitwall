@@ -144,12 +144,10 @@ modules:
       name: Governed update
       function: aGovernedUpdate
       actionVerb: UPDATE
-      description: Policy-checked Jira write via Pit Lane. Returns APPLIED,
-        APPLIED_DIFFERENT (Jira now holds something else), APPLIED_UNVERIFIED,
-        HELD_FOR_APPROVAL:<id>, or DENIED:<reason>. Unregistered agents are
-        always held or denied. Held and denied answers carry rules (id and
-        reason) and nextStep (code and text); follow nextStep. Only a person
-        can approve, in Jira.
+      description: Policy-checked Jira write. Returns APPLIED, APPLIED_DIFFERENT,
+        APPLIED_UNVERIFIED, HELD_FOR_APPROVAL:<id> or DENIED:<reason>. Held and
+        denied answers carry rules and a nextStep to follow. Unregistered
+        agents are held or denied. A person approves.
       inputs:
         agentName:
           title: Agent name
@@ -220,10 +218,10 @@ modules:
       name: Black-flag agent
       function: aBlackFlag
       actionVerb: UPDATE
-      description: Suspends an agent (BLACK flag). From then on its Pit Lane requests
-        are denied and each new direct edit is undone where possible. Changes
-        made before stay; a Jira admin can preview and undo them with Rewind in
-        Race Control. Requires Jira ADMINISTER permission.
+      description: Suspends an agent. Its Pit Lane requests are denied and each new
+        direct edit is undone where possible. Earlier changes stay; a Jira admin
+        can undo them with Rewind in Race Control. Requires Jira ADMINISTER
+        permission.
       inputs:
         agentName:
           title: Agent name
