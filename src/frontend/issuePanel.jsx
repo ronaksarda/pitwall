@@ -133,10 +133,13 @@ const IssuePanel = () => {
             <Text>
               {h.proposal?.agentName} requests {h.proposal?.fromStr ?? '(empty)'} to {String(h.proposal?.newValue)} ("{h.proposal?.reason}")
             </Text>
+            {h.needsOther && <Text>You asked for this through an agent, so someone else must approve it. Jira admins can change this in Stewards' Room.</Text>}
             <Inline space="space.100">
-              <Button appearance="primary" spacing="compact" isDisabled={busyId === h.id} onClick={() => handleDecide(h.id, 'approve')}>
-                Approve
-              </Button>
+              {!h.needsOther && (
+                <Button appearance="primary" spacing="compact" isDisabled={busyId === h.id} onClick={() => handleDecide(h.id, 'approve')}>
+                  Approve
+                </Button>
+              )}
               <Button appearance="subtle" spacing="compact" isDisabled={busyId === h.id} onClick={() => setDenying(denying === h.id ? null : h.id)}>
                 Deny
               </Button>

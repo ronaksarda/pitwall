@@ -40,7 +40,7 @@ const Field = ({ id, label, width, children }) => (
 const AdminPage = () => {
   const [policies, setPolicies] = useState([]);
   const [registry, setRegistry] = useState({});
-  const [settings, setSettings] = useState({ blackFlagAll: false, logHumans: false });
+  const [settings, setSettings] = useState({ blackFlagAll: false, logHumans: false, requireSecondPerson: true });
   const [agentKey, setAgentKey] = useState('');
   const [displayName, setDisplayName] = useState('');
   const [allowedAccountId, setAllowedAccountId] = useState('');
@@ -62,7 +62,7 @@ const AdminPage = () => {
       ]);
       setPolicies(pRes?.policies || []);
       setRegistry(rRes?.registry || {});
-      setSettings(sRes || { blackFlagAll: false, logHumans: false });
+      if (sRes) setSettings(sRes);
     } catch (err) {
       setMsg({ type: 'error', text: errorText(err, 'Failed to load Stewards Room.') });
     }
@@ -303,6 +303,20 @@ const AdminPage = () => {
           />
           <Label labelFor="logHumans">Also log edits by people (never flagged or undone)</Label>
         </Inline>
+        <Inline space="space.200" alignBlock="center">
+          <Toggle
+            id="requireSecondPerson"
+            isChecked={Boolean(settings.requireSecondPerson)}
+            onChange={() =>
+              updateSetting(
+                { requireSecondPerson: !settings.requireSecondPerson },
+                !settings.requireSecondPerson ? 'A second person must approve.' : 'Jira admins may now approve changes they asked for themselves.'
+              )
+            }
+          />
+          <Label labelFor="requireSecondPerson">Require a second person to approve</Label>
+        </Inline>
+        <Text>While this is on, nobody can approve a change they asked for through an agent. While it is off, a Jira admin can, and the resolved entry says so. Turn it off if you are the only admin. Agents can never approve.</Text>
       </Stack>
 
       <Stack space="space.150">

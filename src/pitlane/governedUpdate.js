@@ -114,8 +114,8 @@ export function isRateLimitBlack({ verdict, policyIds }) {
 
 const NEXT_STEPS = {
   proceed: 'Call governed-update with the same values.',
-  submit_and_wait: 'You may call governed-update once. A person must approve the change before it is written.',
-  wait_for_approval: 'Do not send this change again. Call check-approval with the approvalId later.',
+  submit_and_wait: 'You may call governed-update once. A person must approve the change before it is written, by default someone other than the person who asked.',
+  wait_for_approval: 'Do not send this change again. Tell the user that a person must approve it in Race Control, by default someone other than the person who asked. Call check-approval with the approvalId later.',
   wait_and_retry: 'Stop sending changes until the rate window has passed, then continue more slowly.',
   ask_admin: 'Stop, and tell the user. Only a Jira admin can change this.',
   drop_change: 'Do not retry this change or try another route. Tell the user which rule stopped it.',
@@ -299,6 +299,13 @@ export async function governedUpdate(
   return result;
 }
 
+// Whether this viewer may not approve what they asked for through an agent. Unsure counts as yes.
+export async function needsOtherApprover({ requestedBy }, accountId) {
+  if (!accountId || accountId !== requestedBy) return false;
+  if ((await getSettings()).requireSecondPerson) return true;
+  return !(await jiraClient.checkPermission('ADMINISTER').catch(() => false));
+}
+
 export async function decideApproval({ approvalId, decision, reason }, ctx) {
   const key = `approval:${approvalId}`;
   const approval = await kv.get(key);
@@ -309,8 +316,8 @@ export async function decideApproval({ approvalId, decision, reason }, ctx) {
     throw new Error(`You need Edit permission on ${issueKey} to decide this approval. Ask a project admin.`);
   }
   if (approval.status !== 'pending') return approval;
-  if (ctx?.accountId && ctx.accountId === approval.requestedBy) {
-    throw new Error("Four-eyes rule: you can't approve your own agent's change.");
+  if (decision === 'approve' && (await needsOtherApprover(approval, ctx?.accountId))) {
+    throw new Error("You asked for this through an agent, so someone else must approve it. Jira admins can change this in Stewards' Room.");
   }
 
   let written = null;
@@ -341,7 +348,7 @@ export async function decideApproval({ approvalId, decision, reason }, ctx) {
   await kv.set(key, approval);
   await setOutcome(approval.eventId, written ? 'applied' : 'denied', written && {
     ...written,
-    reasons: [...approval.reasons, ...(written.note ? [written.note] : [])],
+    reasons: [...approval.reasons, ...(written.note ? [written.note] : []), ...(approval.decidedBy === approval.requestedBy ? ['Approved by the person who asked for it'] : [])],
   });
   await publishFeedEvent({ id: approval.eventId, verdict: approval.status, issueKey });
   return approval;

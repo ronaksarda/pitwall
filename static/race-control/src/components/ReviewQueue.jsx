@@ -34,7 +34,7 @@ export function ReviewQueue({ queue = { held: [], violations: [], resolved: [] }
       if (key === 'j') setSelectedIdx((i) => Math.min(i + 1, Math.max(0, activeList.length - 1)));
       else if (key === 'k') setSelectedIdx((i) => Math.max(0, i - 1));
       else if (!item) return;
-      else if (key === 'a' && tabIndex === 0) setApproveItem(item);
+      else if (key === 'a' && tabIndex === 0 && !item.needsOther) setApproveItem(item);
       else if (key === 'd' && tabIndex === 0) setDenyItem(item);
       else if (key === 'r' && tabIndex === 1) setConfirmEvent(item);
     };
@@ -135,11 +135,14 @@ export function ReviewQueue({ queue = { held: [], violations: [], resolved: [] }
                           <Text size="small" color="color.text.subtle">
                             {item.proposal?.agentName} · "{item.proposal?.reason}" · {formatTime(item.createdAt)}
                           </Text>
+                          {item.needsOther && <Text size="small">You asked for this through an agent, so someone else must approve it. Jira admins can change this in Stewards' Room.</Text>}
                         </Stack>
                         <ButtonGroup>
-                          <Button className="pw-row-btn" appearance="primary" onClick={() => setApproveItem(item)}>
-                            Approve
-                          </Button>
+                          {!item.needsOther && (
+                            <Button className="pw-row-btn" appearance="primary" onClick={() => setApproveItem(item)}>
+                              Approve
+                            </Button>
+                          )}
                           <Button className="pw-row-btn" appearance="subtle" onClick={() => setDenyItem(item)}>
                             Deny
                           </Button>
@@ -211,6 +214,7 @@ export function ReviewQueue({ queue = { held: [], violations: [], resolved: [] }
                       </Lozenge>
                       <Text className="pw-tabular" weight="semibold">{r.proposal?.issueKey || r.issue_key}</Text>
                       <Text>{r.proposal?.field || r.field_id}</Text>
+                      {r.selfApproved && <Text size="small">Approved by the person who asked for it</Text>}
                       {(r.decisionReason || r.note) && <Text size="small">"{r.decisionReason || r.note}"</Text>}
                       <Text color="color.text.subtle">{r.proposal?.agentName || r.agent_name}</Text>
                       <Text size="small" color="color.text.subtle" className="pw-tabular">

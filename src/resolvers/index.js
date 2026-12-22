@@ -19,6 +19,7 @@ import { publishFeedEvent } from '../realtime/publish.js';
 import { executeRevert } from '../revert/revert.js';
 import {
   decideApproval,
+  needsOtherApprover,
   blackFlag as doBlackFlag,
   restoreAgent,
   listAllApprovals,
@@ -125,7 +126,13 @@ resolver.define('exportAudit', async ({ payload }) => {
   return { events: await filterVisible(events, eventKey) };
 });
 
-resolver.define('getQueue', async () => {
+// The browser gets no account ids, only what they mean
+const forBrowser = ({ requestedBy, decidedBy, ...approval }) => ({
+  ...approval,
+  selfApproved: approval.status === 'approved' && decidedBy === requestedBy,
+});
+
+resolver.define('getQueue', async ({ context }) => {
   const [approvals, events] = await Promise.all([
     listAllApprovals().then((all) => filterVisible(all, (a) => a.proposal?.issueKey)),
     listEvents({ sinceMinutes: 1440, limit: 50 }).then((all) => filterVisible(all, eventKey)),
@@ -137,12 +144,16 @@ resolver.define('getQueue', async () => {
     logError('queue facts', null, err);
     return [];
   });
-  const held = pending.map((a) => ({ ...a, facts: facts.find((f) => f.issueKey === a.proposal.issueKey) || null }));
+  const held = await Promise.all(pending.map(async (a) => ({
+    ...forBrowser(a),
+    needsOther: await needsOtherApprover(a, context?.accountId),
+    facts: facts.find((f) => f.issueKey === a.proposal.issueKey) || null,
+  })));
   const violations = events.filter(
     (e) => ['YELLOW', 'RED', 'BLACK'].includes(e.verdict) && !e.reverted && !NOT_APPLIED.includes(e.outcome) && e.lane === 'trackwatch'
   );
   const resolved = [
-    ...approvals.filter((a) => a.status !== 'pending'),
+    ...approvals.filter((a) => a.status !== 'pending').map(forBrowser),
     ...events.filter((e) => e.reverted),
   ].slice(0, 50);
 
@@ -150,10 +161,10 @@ resolver.define('getQueue', async () => {
 });
 
 resolver.define('decide', async ({ payload, context }) => {
-  return decideApproval(
+  return forBrowser(await decideApproval(
     { approvalId: payload?.approvalId, decision: payload?.decision, reason: payload?.reason },
     { accountId: context?.accountId }
-  );
+  ));
 });
 
 resolver.define('revert', async ({ payload, context }) => {
@@ -198,6 +209,7 @@ resolver.define('saveSettings', async ({ payload }) => {
   return saveSettings({
     ...(payload?.logHumans !== undefined ? { logHumans: Boolean(payload.logHumans) } : {}),
     ...(payload?.blackFlagAll !== undefined ? { blackFlagAll: Boolean(payload.blackFlagAll) } : {}),
+    ...(payload?.requireSecondPerson !== undefined ? { requireSecondPerson: Boolean(payload.requireSecondPerson) } : {}),
   });
 });
 

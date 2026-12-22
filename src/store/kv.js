@@ -100,6 +100,7 @@ export async function getSettings() {
   return {
     logHumans: s?.logHumans ?? false,
     blackFlagAll: s?.blackFlagAll ?? false,
+    requireSecondPerson: s?.requireSecondPerson ?? true,
   };
 }
 

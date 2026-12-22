@@ -1057,6 +1057,52 @@ describe('demo', () => {
   });
 });
 
+describe('approving a change you asked for yourself', () => {
+  const decide = (approvalId, who, decision = 'approve') => app.resolver('decide', { approvalId, decision }, who);
+  const heldFor = async (who) => (await app.resolver('getQueue', {}, who)).held[0];
+  const allowSelf = () => app.resolver('saveSettings', { requireSecondPerson: false }, 'requester');
+
+  it('is blocked by default, and the queue says so to the requester only', async () => {
+    const { approvalId } = await update('priority', 'Highest');
+    assert.equal((await app.resolver('getSettings')).requireSecondPerson, true);
+    assert.deepEqual([(await heldFor('requester')).needsOther, (await heldFor('approver')).needsOther], [true, false]);
+    await assert.rejects(decide(approvalId, 'requester'), /someone else/i);
+    assert.equal(state.writes.length, 0);
+    assert.match((await app.aCheckApproval({ approvalId }, actionCtx)).summary, /someone else must approve/);
+    assert.ok(!JSON.stringify(await app.resolver('getQueue', {}, 'approver')).includes('"requestedBy"'));
+    await decide(approvalId, 'approver');
+    const [done] = (await app.resolver('getQueue')).resolved;
+    assert.deepEqual([done.status, done.selfApproved], ['approved', false]);
+  });
+
+  it('can always be denied by the requester', async () => {
+    const { approvalId } = await update('priority', 'Highest');
+    const res = await decide(approvalId, 'requester', 'deny');
+    assert.deepEqual([res.status, res.requestedBy, res.decidedBy], ['denied', undefined, undefined]);
+  });
+
+  it('works for a Jira admin once the setting is off, and is recorded', async () => {
+    await allowSelf();
+    const { approvalId } = await update('priority', 'Highest');
+    assert.equal((await heldFor('requester')).needsOther, false);
+    assert.equal((await decide(approvalId, 'requester')).selfApproved, true);
+    assert.equal(state.issues['PW-1'].priority.name, 'Highest');
+    assert.equal((await app.resolver('getQueue')).resolved[0].selfApproved, true);
+    assert.equal(state.kv.get(`approval:${approvalId}`).decidedBy, 'requester');
+    assert.match(rows()[0].reasons, /Approved by the person who asked/);
+  });
+
+  it('stays blocked for others when the setting is off, and only an admin can change it', async () => {
+    await allowSelf();
+    const { approvalId } = await update('priority', 'Highest');
+    state.isAdmin = false;
+    assert.equal((await heldFor('requester')).needsOther, true);
+    await assert.rejects(decide(approvalId, 'requester'), /someone else/i);
+    await assert.rejects(app.resolver('saveSettings', { requireSecondPerson: true }), /Administrator/);
+    assert.equal((await app.resolver('getSettings')).requireSecondPerson, false);
+  });
+});
+
 describe('approval status for agents', () => {
   const check = (approvalId, context = actionCtx) => app.aCheckApproval({ approvalId }, context);
 

@@ -1,5 +1,5 @@
 import { listEvents, getEventById, getLatestFlaggedEventByIssue, markReverted } from '../store/sql.js';
-import { kv, getRegistryMap, agentNames } from '../store/kv.js';
+import { kv, getRegistryMap, agentNames, getSettings } from '../store/kv.js';
 import { jiraClient, filterVisible, isMissingConsent } from '../jira/client.js';
 import { publishFeedEvent } from '../realtime/publish.js';
 import { executeRevert } from '../revert/revert.js';
@@ -113,6 +113,7 @@ export async function aCheckApproval(payload = {}, context = {}) {
     const [found] = !approval || mine ? [approval] : await filterVisible([approval], (a) => a.proposal.issueKey, caller);
     if (!found) return { status: 'NOT_FOUND', summary: 'No such request, or you cannot browse its issue.' };
     const { status, proposal, decisionReason, note, decidedAt } = found;
+    const needsOther = status === 'pending' && (await getSettings()).requireSecondPerson;
     return {
       status,
       issueKey: proposal.issueKey,
@@ -120,7 +121,7 @@ export async function aCheckApproval(payload = {}, context = {}) {
       reason: decisionReason || null,
       note: note || null,
       decidedAt,
-      summary: `${proposal.issueKey} ${proposal.field}: ${status}${note ? `. ${note}` : ''}`,
+      summary: `${proposal.issueKey} ${proposal.field}: ${status}${note ? `. ${note}` : ''}${needsOther ? '. The person who asked cannot approve it, so someone else must approve it in Race Control' : ''}`,
     };
   } catch (err) {
     return safeError(err);
