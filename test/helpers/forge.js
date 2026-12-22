@@ -18,6 +18,7 @@ export function reset() {
     linkTypes: [{ id: '10', name: 'Blocks', inward: 'is blocked by', outward: 'blocks' }],
     links: [], // bodies of created issue links
     rejectFields: [], // fields a PUT refuses, as when they are not on the edit screen
+    noPriority: false, // new issues have no priority
     deadEnds: [], // status ids with no transition out
     createError: null, // status returned by bulk create
     deleteError: null, // status returned by issue delete
@@ -75,7 +76,7 @@ async function requestJira(asUser, url, opts = {}) {
     if (state.createError) return reply(state.createError);
     const issues = body.issueUpdates.map(({ fields }, i) => {
       const key = `DEMO-${i + 1}`;
-      state.issues[key] = { summary: fields.summary, labels: [], priority: { id: '3', name: 'Medium' }, status: { id: '1', name: 'To Do' } };
+      state.issues[key] = { summary: fields.summary, labels: [], priority: state.noPriority ? null : { id: '3', name: 'Medium' }, status: { id: '1', name: 'To Do' } };
       return { id: String(idOf(key)), key };
     });
     return reply(201, { issues, errors: [] });

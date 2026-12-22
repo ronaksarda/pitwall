@@ -944,6 +944,7 @@ describe('demo', () => {
   for (const [name, setup, skipped] of [
     ['no Done status', () => { delete state.statuses[9]; }, /Skipped[^.]*: moving bugs to Done \(no such status can be reached\)\./],
     ['no way back from Done', () => { state.deadEnds = ['9']; }, /moving bugs to Done \(the workflow has no way back\)\. DEMO-9 stays Done/],
+    ['a priority field without a value', () => { state.noPriority = true; }, /: changing priorities\./],
     ['no priority field', () => { state.rejectFields = ['priority']; }, /: changing priorities\./],
     ['no link type', () => { state.linkTypes = []; }, /: blocking links\./],
     ['not assignable', () => { state.rejectFields = ['assignee']; }, /: assigning issues to you\./],

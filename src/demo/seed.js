@@ -101,8 +101,10 @@ async function findDone(key) {
 const WRITES = {
   summary: (key, before) => jiraClient.putIssue(key, { fields: { summary: `${before.summary} (auto-triaged)` } }, demoTrace()),
   labels: (key) => jiraClient.putIssue(key, { fields: { labels: ['auto-triaged'] } }, demoTrace()),
-  priority: (key, before) =>
-    jiraClient.putIssue(key, { fields: { priority: { name: before.priority?.name === 'Low' ? 'High' : 'Low' } } }, demoTrace()),
+  priority: async (key, before) => {
+    if (!before.priority) throw new Error('no priority to go back to');
+    await jiraClient.putIssue(key, { fields: { priority: { name: before.priority.name === 'Low' ? 'High' : 'Low' } } }, demoTrace());
+  },
   status: async (key) => {
     const done = await findDone(key);
     if (!done) throw new Error('no transition to Done');
