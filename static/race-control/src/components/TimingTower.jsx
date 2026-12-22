@@ -40,12 +40,10 @@ export function TimingTower({ rows = [], selectedAgent, onSelectAgent, loading }
         </Inline>
 
         <div className="pw-tower-grid pw-tower-header">
-          <span>POS</span>
-          <span>AGENT</span>
-          <span>SECTORS</span>
-          <span>CHG</span>
-          <span>VIO</span>
-          <span>FLAG</span>
+          <span>Agent</span>
+          <span>Rules</span>
+          <span>Edits</span>
+          <span>Flagged</span>
         </div>
 
         {loading && rows.length === 0 ? (
@@ -56,13 +54,12 @@ export function TimingTower({ rows = [], selectedAgent, onSelectAgent, loading }
           </Stack>
         ) : rows.length === 0 ? (
           <Box padding="space.150">
-            <Text color="color.text.subtle">No agents on track in the last 24h.</Text>
+            <Text color="color.text.subtle">No agent edits in the last 24h.</Text>
           </Box>
         ) : (
           <div>
-            {rows.map((r, idx) => {
+            {rows.map((r) => {
               const isSelected = selectedAgent === r.agentKey;
-              const isBlack = r.flag === 'BLACK';
               return (
                 <div
                   key={r.agentKey}
@@ -84,18 +81,16 @@ export function TimingTower({ rows = [], selectedAgent, onSelectAgent, loading }
                     outline: isSelected ? `1px solid ${token('color.border.selected')}` : 'none',
                   }}
                 >
-                  <Text className="pw-tabular" weight="bold">
-                    {isBlack ? 'DSQ' : `P${idx + 1}`}
-                  </Text>
-                  <Stack space="space.025">
-                    <Inline space="space.075" alignBlock="center">
-                      <Text weight="semibold">{r.displayName}</Text>
+                  <div>
+                    <div className="pw-ellipsis" title={r.displayName}><strong>{r.displayName}</strong></div>
+                    <Inline space="space.050" alignBlock="center" shouldWrap>
+                      <FlagBadge flag={r.flag} />
                       <SimulatedLozenge show={r.simulated} />
                     </Inline>
                     <Text size="small" color="color.text.subtle" className="pw-tabular">
                       {r.lastAction} · {formatAgo(r.lastTs, now)}
                     </Text>
-                  </Stack>
+                  </div>
                   <SectorBars sectors={r.sectors} />
                   <Text className="pw-tabular" weight="semibold">{r.changes}</Text>
                   <Text
@@ -105,7 +100,6 @@ export function TimingTower({ rows = [], selectedAgent, onSelectAgent, loading }
                   >
                     {r.violations}
                   </Text>
-                  <FlagBadge flag={r.flag} />
                 </div>
               );
             })}

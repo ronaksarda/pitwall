@@ -7,16 +7,14 @@ import Lozenge from '@atlaskit/lozenge';
 import Modal, { ModalBody, ModalFooter, ModalHeader, ModalTitle } from '@atlaskit/modal-dialog';
 import { token } from '@atlaskit/tokens';
 import { FlagBadge, OutcomeLozenge, SimulatedLozenge } from './FlagBadge';
-
-function formatClock(ts) {
-  if (!ts) return '-';
-  return new Date(Number(ts)).toISOString().slice(11, 19);
-}
+import { formatTime } from '../time';
+import { shortcutKey } from '../shortcuts';
 
 export function ReviewQueue({ queue = { held: [], violations: [], resolved: [] }, onDecide, onRevert }) {
   const [tabIndex, setTabIndex] = useState(0);
   const [selectedIdx, setSelectedIdx] = useState(0);
   const [confirmEvent, setConfirmEvent] = useState(null);
+  const [approveItem, setApproveItem] = useState(null);
   const [denyItem, setDenyItem] = useState(null);
   const [denyReason, setDenyReason] = useState('');
   const [busy, setBusy] = useState(false);
@@ -30,27 +28,18 @@ export function ReviewQueue({ queue = { held: [], violations: [], resolved: [] }
 
   useEffect(() => {
     const onKey = (e) => {
-      if (e.target && ['INPUT', 'TEXTAREA', 'SELECT'].includes(e.target.tagName)) return;
-      if (e.ctrlKey || e.metaKey || e.altKey) return;
-      if ((confirmEvent || denyItem) && e.key !== 'Escape') return;
-      if (e.key === 'j' || e.key === 'J') {
-        setSelectedIdx((i) => Math.min(i + 1, Math.max(0, activeList.length - 1)));
-      } else if (e.key === 'k' || e.key === 'K') {
-        setSelectedIdx((i) => Math.max(0, i - 1));
-      } else if ((e.key === 'a' || e.key === 'A') && tabIndex === 0 && activeList[selectedIdx]) {
-        onDecide(activeList[selectedIdx].id, 'approve');
-      } else if ((e.key === 'd' || e.key === 'D') && tabIndex === 0 && activeList[selectedIdx]) {
-        setDenyItem(activeList[selectedIdx]);
-      } else if ((e.key === 'r' || e.key === 'R') && tabIndex === 1 && activeList[selectedIdx]) {
-        setConfirmEvent(activeList[selectedIdx]);
-      } else if (e.key === 'Escape') {
-        setConfirmEvent(null);
-        setDenyItem(null);
-      }
+      const key = shortcutKey(e);
+      const item = activeList[selectedIdx];
+      if (key === 'j') setSelectedIdx((i) => Math.min(i + 1, Math.max(0, activeList.length - 1)));
+      else if (key === 'k') setSelectedIdx((i) => Math.max(0, i - 1));
+      else if (!item) return;
+      else if (key === 'a' && tabIndex === 0) setApproveItem(item);
+      else if (key === 'd' && tabIndex === 0) setDenyItem(item);
+      else if (key === 'r' && tabIndex === 1) setConfirmEvent(item);
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [activeList, selectedIdx, tabIndex, onDecide, confirmEvent, denyItem]);
+  }, [activeList, selectedIdx, tabIndex]);
 
   const confirmRevert = async () => {
     if (!confirmEvent) return;
@@ -58,6 +47,16 @@ export function ReviewQueue({ queue = { held: [], violations: [], resolved: [] }
     try {
       await onRevert(confirmEvent);
       setConfirmEvent(null);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const confirmApprove = async () => {
+    setBusy(true);
+    try {
+      await onDecide(approveItem.id, 'approve');
+      setApproveItem(null);
     } finally {
       setBusy(false);
     }
@@ -98,7 +97,7 @@ export function ReviewQueue({ queue = { held: [], violations: [], resolved: [] }
         <Tabs id="review-queue-tabs" selected={tabIndex} onChange={setTabIndex}>
           <TabList>
             <Tab>Held ({queue.held.length})</Tab>
-            <Tab>Violations ({queue.violations.length})</Tab>
+            <Tab>Needs review ({queue.violations.length})</Tab>
             <Tab>Resolved ({queue.resolved.length})</Tab>
           </TabList>
 
@@ -120,7 +119,7 @@ export function ReviewQueue({ queue = { held: [], violations: [], resolved: [] }
                     >
                       <Inline spread="space-between" alignBlock="center" shouldWrap>
                         <Stack space="space.050">
-                          <Inline space="space.100" alignBlock="center">
+                          <Inline space="space.100" alignBlock="center" shouldWrap>
                             <FlagBadge flag={item.verdict || 'YELLOW'} />
                             <SimulatedLozenge show={item.attributionSource === 'demo'} />
                             <Text className="pw-tabular" weight="bold">{item.proposal?.issueKey}</Text>
@@ -132,11 +131,11 @@ export function ReviewQueue({ queue = { held: [], violations: [], resolved: [] }
                             <span className="pw-diff-to pw-tabular">{String(item.proposal?.newValue)}</span>
                           </Inline>
                           <Text size="small" color="color.text.subtle">
-                            {item.proposal?.agentName} · "{item.proposal?.reason}" · {formatClock(item.createdAt)}
+                            {item.proposal?.agentName} · "{item.proposal?.reason}" · {formatTime(item.createdAt)}
                           </Text>
                         </Stack>
                         <ButtonGroup>
-                          <Button className="pw-row-btn" appearance="primary" onClick={() => onDecide(item.id, 'approve')}>
+                          <Button className="pw-row-btn" appearance="primary" onClick={() => setApproveItem(item)}>
                             Approve
                           </Button>
                           <Button className="pw-row-btn" appearance="subtle" onClick={() => setDenyItem(item)}>
@@ -154,7 +153,7 @@ export function ReviewQueue({ queue = { held: [], violations: [], resolved: [] }
           <TabPanel>
             <Box paddingBlockStart="space.100" style={{ width: '100%' }}>
               {queue.violations.length === 0 ? (
-                <Text color="color.text.subtle">No open Track Watch violations.</Text>
+                <Text color="color.text.subtle">No direct edits need review.</Text>
               ) : (
                 <Stack space="space.075">
                   {queue.violations.map((ev, idx) => (
@@ -169,7 +168,7 @@ export function ReviewQueue({ queue = { held: [], violations: [], resolved: [] }
                     >
                       <Inline spread="space-between" alignBlock="center" shouldWrap>
                         <Stack space="space.050">
-                          <Inline space="space.100" alignBlock="center">
+                          <Inline space="space.100" alignBlock="center" shouldWrap>
                             <FlagBadge flag={ev.verdict} />
                             <SimulatedLozenge show={ev.attribution_source === 'demo'} />
                             <Text className="pw-tabular" weight="bold">{ev.issue_key}</Text>
@@ -182,7 +181,7 @@ export function ReviewQueue({ queue = { held: [], violations: [], resolved: [] }
                             <OutcomeLozenge ev={ev} />
                           </Inline>
                           <Text size="small" color="color.text.subtle">
-                            {ev.agent_name || ev.actor_id} · {formatClock(ev.ts)}
+                            {ev.agent_name || ev.actor_id} · {formatTime(ev.ts)}
                           </Text>
                         </Stack>
                         <Button className="pw-row-btn" appearance="warning" onClick={() => setConfirmEvent(ev)}>
@@ -203,7 +202,7 @@ export function ReviewQueue({ queue = { held: [], violations: [], resolved: [] }
               ) : (
                 <Stack space="space.075">
                   {queue.resolved.slice(0, 20).map((r) => (
-                    <Inline key={r.id} space="space.100" alignBlock="center">
+                    <Inline key={r.id} space="space.100" alignBlock="center" shouldWrap>
                       <Lozenge appearance={r.status === 'denied' ? 'removed' : 'success'}>
                         {r.status || 'reverted'}
                       </Lozenge>
@@ -212,7 +211,7 @@ export function ReviewQueue({ queue = { held: [], violations: [], resolved: [] }
                       {(r.decisionReason || r.note) && <Text size="small">"{r.decisionReason || r.note}"</Text>}
                       <Text color="color.text.subtle">{r.proposal?.agentName || r.agent_name}</Text>
                       <Text size="small" color="color.text.subtle" className="pw-tabular">
-                        {formatClock(r.decidedAt || r.reverted_at || r.ts)}
+                        {formatTime(r.decidedAt || r.reverted_at || r.ts)}
                       </Text>
                     </Inline>
                   ))}
@@ -222,6 +221,27 @@ export function ReviewQueue({ queue = { held: [], violations: [], resolved: [] }
           </TabPanel>
         </Tabs>
       </Stack>
+
+      {approveItem && (
+        <Modal onClose={() => setApproveItem(null)}>
+          <ModalHeader>
+            <ModalTitle>Approve this change to {approveItem.proposal?.issueKey}?</ModalTitle>
+          </ModalHeader>
+          <ModalBody>
+            <Stack space="space.100">
+              <Text>
+                {approveItem.proposal?.field}: {approveItem.proposal?.fromStr ?? approveItem.proposal?.fromVal ?? '(empty)'} to {String(approveItem.proposal?.newValue)}
+              </Text>
+              <Text>Requested by {approveItem.proposal?.agentName}: "{approveItem.proposal?.reason}"</Text>
+              <Text color="color.text.subtle">Pit Wall writes it to Jira now, unless the field has changed since the request.</Text>
+            </Stack>
+          </ModalBody>
+          <ModalFooter>
+            <Button appearance="subtle" onClick={() => setApproveItem(null)}>Cancel</Button>
+            <Button appearance="primary" isDisabled={busy} onClick={confirmApprove}>{busy ? 'Approving...' : 'Approve'}</Button>
+          </ModalFooter>
+        </Modal>
+      )}
 
       {denyItem && (
         <Modal onClose={() => setDenyItem(null)}>

@@ -217,9 +217,10 @@ modules:
       name: Black-flag agent
       function: aBlackFlag
       actionVerb: UPDATE
-      description: Suspends an agent (BLACK flag) so Pit Lane writes are denied, Track
-        Watch changes are auto-reverted, and transitions are blocked. Requires
-        Jira ADMINISTER permission.
+      description: Suspends an agent (BLACK flag). From then on its Pit Lane requests
+        are denied and each new direct edit is undone where possible. Changes
+        made before stay; a Jira admin can preview and undo them with Rewind in
+        Race Control. Requires Jira ADMINISTER permission.
       inputs:
         agentName:
           title: Agent name

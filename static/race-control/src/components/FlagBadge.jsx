@@ -4,14 +4,12 @@ import { Inline } from '@atlaskit/primitives';
 import CheckCircleIcon from '@atlaskit/icon/glyph/check-circle';
 import WarningIcon from '@atlaskit/icon/glyph/warning';
 import ErrorIcon from '@atlaskit/icon/glyph/error';
-import InfoIcon from '@atlaskit/icon/glyph/info';
 
 const FLAG_MAP = {
-  GREEN: { appearance: 'success', label: 'Green', Icon: CheckCircleIcon },
-  YELLOW: { appearance: 'moved', label: 'Yellow', Icon: WarningIcon },
-  RED: { appearance: 'removed', label: 'Red', Icon: ErrorIcon },
-  BLACK: { appearance: 'default', label: 'Black', Icon: ErrorIcon, isBold: true },
-  BLUE: { appearance: 'inprogress', label: 'Blue', Icon: InfoIcon },
+  GREEN: { appearance: 'success', label: 'OK', Icon: CheckCircleIcon },
+  YELLOW: { appearance: 'moved', label: 'Needs review', Icon: WarningIcon },
+  RED: { appearance: 'removed', label: 'Needs review', Icon: ErrorIcon },
+  BLACK: { appearance: 'default', label: 'Suspended', Icon: ErrorIcon, isBold: true },
 };
 
 export function FlagBadge({ flag = 'GREEN', pulse = false }) {
@@ -35,6 +33,22 @@ export function OutcomeLozenge({ ev }) {
   if (ev.reverted) return <Lozenge appearance="success">Reverted</Lozenge>;
   const label = OUTCOME_LABEL[ev.outcome];
   return label ? <Lozenge appearance={ev.outcome === 'revert_failed' ? 'removed' : 'default'}>{label}</Lozenge> : null;
+}
+
+// Where one logged change stands now. A flag that a person has dealt with no longer needs review.
+export function ChangeStatus({ ev }) {
+  if (ev.reverted || ['held', 'denied', 'blocked'].includes(ev.outcome)) return <OutcomeLozenge ev={ev} />;
+  if (ev.lane === 'pitlane' && ev.verdict !== 'GREEN') return <Lozenge appearance="success">Approved</Lozenge>;
+  return (
+    <>
+      <OutcomeLozenge ev={ev} />
+      <FlagBadge flag={ev.verdict} />
+    </>
+  );
+}
+
+export function LaneLozenge({ lane }) {
+  return <Lozenge appearance={lane === 'pitlane' ? 'inprogress' : 'default'}>{lane === 'pitlane' ? 'Pit Lane' : 'Direct'}</Lozenge>;
 }
 
 // Demo agents: their edits are real Jira writes, the agents are not

@@ -83,7 +83,7 @@ const AdminPage = () => {
       type,
       enabled: true,
       match: { agents: ['*'], projects: projects.length ? projects : ['*'] },
-      action: type === 'bulk_delete_guard' ? 'HOLD' : ruleAction.value, // a deletion cannot be undone
+      action: ['bulk_delete_guard', 'rate_limit'].includes(type) ? 'HOLD' : ruleAction.value, // a deletion cannot be undone, a rate limit must not undo in bulk
       severity: type === 'project_scope' || type === 'bulk_delete_guard' ? 'RED' : 'YELLOW',
       ...(type === 'field_guard' ? { fields: items } : {}),
       ...(type === 'transition_guard' ? { statuses: items } : {}),
@@ -97,7 +97,7 @@ const AdminPage = () => {
       const examples = r.samples.map((x) => `${x.issueKey} ${x.field} by ${x.agent} (${x.effect})`).join('; ');
       setMsg({
         type: 'success',
-        text: `Replay of "${rule.name || rule.id || 'new rule'}" over the latest ${r.checked} logged agent changes (7 days, 500 at most). Direct edits: ${r.flagged} flagged, ${r.undone} undone. Pit Lane: ${r.held} held, ${r.denied} denied. ${examples ? `Examples: ${examples}. ` : ''}Nothing was changed.`,
+        text: `Replay of "${rule.name || rule.id || 'new rule'}" over the latest ${r.checked} logged agent changes (7 days, 500 at most). Direct edits: it would have flagged ${r.flagged}. ${rule.type === 'rate_limit' ? `It would have suspended ${r.suspended} agent(s); a rate limit never undoes edits.` : `With auto-undo on, up to ${r.undoable} of those would also have been undone; an edit that was changed again is left alone.`} Pit Lane: ${r.held} held, ${r.denied} denied. ${examples ? `Examples: ${examples}. ` : ''}Nothing was changed.`,
       });
     } catch (err) {
       setMsg({ type: 'error', text: err?.message || 'Replay failed.' });
@@ -172,11 +172,13 @@ const AdminPage = () => {
       { key: 'name', content: p.name || p.id },
       { key: 'type', content: p.type },
       { key: 'scope', content: (p.match?.projects || ['*']).join(', ') },
-      { key: 'severity', content: <Lozenge appearance={p.severity === 'RED' ? 'removed' : 'moved'}>{p.severity}</Lozenge> },
+      { key: 'severity', content: <Lozenge appearance={p.severity === 'RED' ? 'removed' : 'moved'}>{p.severity === 'RED' ? 'High' : 'Normal'}</Lozenge> },
       {
         key: 'action',
         content: p.type === 'bulk_delete_guard'
           ? 'Cannot be undone'
+          : p.type === 'rate_limit'
+          ? 'Suspends the agent, undoes nothing'
           : <Toggle label={`Undo direct edits that break ${p.name || p.id}`} isChecked={p.action === 'REVERT'} onChange={() => toggleUndo(p)} />,
       },
       { key: 'enabled', content: <Toggle isChecked={Boolean(p.enabled)} onChange={() => togglePolicy(p)} /> },
@@ -208,7 +210,7 @@ const AdminPage = () => {
         <Heading as="h2">Site Controls & Attribution</Heading>
         {settings.blackFlagAll && (
           <SectionMessage appearance="error">
-            <Text>Site-wide Red Flag is active: all agents are suspended across Pit Lane and Track Watch.</Text>
+            <Text>All agents are suspended. Pit Lane requests are denied, and each direct edit by any app account is undone where possible.</Text>
           </SectionMessage>
         )}
         <Inline space="space.200" alignBlock="center">
@@ -217,24 +219,25 @@ const AdminPage = () => {
             onChange={() =>
               updateSetting(
                 { blackFlagAll: !settings.blackFlagAll },
-                !settings.blackFlagAll ? 'RED FLAG: All agents suspended.' : 'All agents restored.'
+                !settings.blackFlagAll ? 'All agents are suspended.' : 'Black flag lifted for all agents.'
               )
             }
           />
           <Text weight="bold">Black-flag all agents</Text>
         </Inline>
+        <Text>While this is on, new direct edits by any app account, including Jira Automation and sync apps, are undone where possible. Earlier edits stay.</Text>
         <Inline space="space.200" alignBlock="center">
           <Toggle
             isChecked={Boolean(settings.logHumans)}
             onChange={() => updateSetting({ logHumans: !settings.logHumans }, 'Updated human logging setting.')}
           />
-          <Text>Log human edits in Telemetry Feed</Text>
+          <Text>Also log edits by people (never flagged or undone)</Text>
         </Inline>
       </Stack>
 
       <Stack space="space.150">
         <Heading as="h2">Policies</Heading>
-        <Text>Pit Lane holds or denies a request that breaks a rule. For direct edits, choose per rule: flag them, or undo them automatically.</Text>
+        <Text>Pit Lane holds or denies a request that breaks a rule. For direct edits, choose per rule: flag them, or undo each edit that breaks the rule. A rate limit suspends an agent at twice the limit and undoes nothing.</Text>
         <Inline space="space.100" alignBlock="end">
           <Textfield name="ruleId" placeholder="Rule ID (e.g. prod-lock)" value={ruleId} onChange={(e) => setRuleId(e.target.value)} />
           <Textfield name="ruleName" placeholder="Rule name" value={ruleName} onChange={(e) => setRuleName(e.target.value)} />
@@ -261,7 +264,7 @@ const AdminPage = () => {
               { key: 'name', content: 'Rule' },
               { key: 'type', content: 'Type' },
               { key: 'scope', content: 'Projects' },
-              { key: 'severity', content: 'Flag' },
+              { key: 'severity', content: 'Severity' },
               { key: 'action', content: 'Auto-undo direct edits' },
               { key: 'enabled', content: 'Enabled' },
               { key: 'replay', content: 'Try on past changes' },

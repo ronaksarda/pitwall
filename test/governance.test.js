@@ -20,6 +20,9 @@ const approver = { accountId: 'approver' };
 const deps = { kv, sql: sqlStore, jira: jiraClient, publish: async () => {} };
 const rows = () => state.db.prepare('SELECT * FROM agent_events ORDER BY ts').all();
 const revert = (id) => executeRevert(id, 'human', deps);
+const preview = (agentKey, sinceMinutes = 60, who = 'boss') => app.resolver('previewRewind', { agentKey, sinceMinutes }, who);
+const confirm = (previewId, who = 'boss') => app.resolver('confirmRewind', { previewId }, who);
+const NOTHING = { undo: 0, changed: 0, cannot: 0, pitlane: 0, hidden: 0 };
 const consent = () => Object.assign(new Error('Authentication Required'), { name: 'NEEDS_AUTHENTICATION_ERR' });
 
 beforeEach(async () => {
@@ -86,14 +89,13 @@ describe('1: applied rows hold what Jira holds and can be reverted', () => {
 });
 
 describe('2: outcome', () => {
-  it('held and denied rows are refused by revert and sweep', async () => {
+  it('held and denied rows are refused by revert and rewind', async () => {
     const held = await update('priority', 'Highest');
     assert.equal(rows()[0].outcome, 'held');
     assert.equal((await revert(held.eventId)).status, 'NOT_APPLIED');
     await decideApproval({ approvalId: held.approvalId, decision: 'deny' }, approver);
     assert.equal(rows()[0].outcome, 'denied');
-    await revertConsumer({ body: { type: 'sweep', agentName: 'bot' } });
-    assert.equal(rows()[0].outcome, 'denied');
+    assert.deepEqual((await preview('bot')).counts, NOTHING);
     assert.equal(await sqlStore.getLatestFlaggedEventByIssue('PW-1'), null);
     assert.equal(state.writes.length, 0);
   });
@@ -348,8 +350,7 @@ describe('15: humans in Track Watch', () => {
     for (let i = 0; i < 15; i += 1) await onIssueEvent(edit({ atlassianId: 'h1' }, { fieldId: 'priority' }));
     assert.ok(rows().every((r) => r.verdict === 'GREEN' && r.actor_kind === 'human'));
     assert.equal(rows().length, 15);
-    await revertConsumer({ body: { type: 'sweep', agentName: 'Priya' } });
-    assert.ok(rows().every((r) => r.outcome === 'applied'));
+    assert.deepEqual((await preview('Priya')).counts, NOTHING);
     assert.deepEqual([state.queue, await getAllFlags(), state.writes], [[], {}, []]);
   });
 });
@@ -362,7 +363,10 @@ describe('12: rate limit', () => {
     assert.deepEqual(await getAllFlags(), {});
     for (let i = 0; i < 3; i += 1) await event();
     assert.equal((await getAllFlags()).bot.state, 'BLACK');
-    assert.equal(state.queue.filter((q) => q.type === 'sweep').length, 1);
+    assert.equal((await getAllFlags()).bot.by, 'pitwall-auto');
+    await event(); // later edits of an automatically suspended agent are flagged, not undone
+    assert.equal(rows().at(-1).verdict, 'BLACK');
+    assert.deepEqual([state.queue, state.writes], [[], []]);
     await new Promise((r) => setTimeout(r, 5));
     await restoreAgent({ agentName: 'bot' }, ctx);
     await event();
@@ -476,47 +480,180 @@ describe('deleted issues', () => {
   });
 });
 
-describe('undo receipt', () => {
-  it('undoes direct edits only, counts them and says why the rest was kept', async () => {
+// Direct edits by one agent: every step really changes the issue and is logged with a rising changelog id
+let changelog = 1000;
+const FIELDS = { summary: (v) => [null, v], labels: (v) => [null, v], priority: (v) => [v, state.priorities[v]], status: (v) => [v, state.statuses[v]] };
+async function chain(field, values, issueKey = 'PW-1') {
+  const issue = state.issues[issueKey];
+  const live = (v) => (field === 'labels' ? v.split(' ') : field === 'summary' ? v : { id: v, name: FIELDS[field](v)[1] });
+  for (let i = 1; i < values.length; i += 1) {
+    const [from, fromString] = FIELDS[field](values[i - 1]);
+    const [to, toString] = FIELDS[field](values[i]);
+    issue[field] = live(values[i]);
+    changelog += 1;
+    await agentEdit({ issue: { key: issueKey }, changelog: { id: String(changelog), items: [{ fieldId: field, from, to, fromString, toString }] } });
+  }
+}
+
+describe('suspending', () => {
+  it('by an admin undoes nothing from before, and undoes a later direct edit', async () => {
+    await chain('summary', ['Old', 'Before']);
+    await app.resolver('blackFlag', { agentName: 'AutoBot' }, 'boss');
+    await drain();
+    assert.equal(state.issues['PW-1'].summary, 'Before');
+    await chain('labels', ['a', 'b']);
+    await drain();
+    assert.deepEqual(state.issues['PW-1'].labels, ['a']);
+    const [row] = (await app.resolver('getTower')).rows;
+    assert.deepEqual([row.flag, row.flagAuto], ['BLACK', false]);
+  });
+
+  it('a rate limit never undoes, whatever its action, and other auto-undo rules still work after it', async () => {
+    await savePolicies([
+      { id: 'rate', type: 'rate_limit', enabled: true, limit: 1, windowMinutes: 1, action: 'REVERT' },
+      { id: 'prio', type: 'field_guard', enabled: true, fields: ['priority'], action: 'REVERT' },
+    ]);
+    await chain('summary', ['Old', '1', '2', '3', '4']);
+    assert.equal(state.queue.length, 0);
+    assert.equal((await app.resolver('getTower')).rows[0].flagAuto, true);
+    await chain('priority', ['3', '1']);
+    assert.deepEqual(state.queue.map((q) => q.eventId), [rows().at(-1).id]);
+    assert.equal((await update('summary', 'x')).status !== 'DENIED', true); // another agent is not affected
+  });
+});
+
+describe('Rewind', () => {
+  it('previews without writing, then undoes exactly that and leaves a receipt', async () => {
     for (const key of ['PW-2', 'PW-3']) state.issues[key] = structuredClone(state.issues['PW-1']);
-    state.issues['PW-1'].duedate = '2026-01-01';
-    await agentEdit();
-    await agentEdit({ issue: { key: 'PW-2' } });
+    await chain('summary', ['Old', 'New']);
+    await chain('summary', ['Old', 'New'], 'PW-2');
+    state.issues['PW-2'].summary = 'By a person';
     await agentEdit({}, { fieldId: 'description' });
     const asBot = { agentName: 'AutoBot', issueKey: 'PW-3' };
     await update('summary', 'Clean', asBot);
     const held = await update('priority', 'Highest', asBot);
     await decideApproval({ approvalId: held.approvalId, decision: 'approve' }, approver);
     state.users.boss = { displayName: 'Boss' };
-    await blackFlag({ agentName: 'AutoBot' }, { accountId: 'boss' });
-    await drain();
+    const before = structuredClone([rows(), state.issues, state.writes, state.queue]);
 
+    const seen = await preview('AutoBot');
+    assert.deepEqual(structuredClone([rows(), state.issues, state.writes, state.queue]), before);
+    assert.deepEqual(seen.counts, { undo: 1, changed: 1, cannot: 1, pitlane: 2, hidden: 0 });
+    assert.deepEqual(seen.fields, [{ issueKey: 'PW-1', field: 'summary', edits: 1, now: 'New', after: 'Old' }]);
+    assert.match(seen.kept.find((k) => k.kind === 'cannot').detail, /description/);
+
+    await confirm(seen.previewId);
+    await assert.rejects(confirm(seen.previewId), /already/);
+    await drain();
     const { receipt } = await app.resolver('getAgent', { agentKey: 'AutoBot' });
-    assert.equal(receipt.reverted, 1);
-    assert.equal(receipt.by, 'Boss');
+    assert.deepEqual([receipt.reverted, receipt.by], [1, 'Boss']);
     assert.match(receipt.summary, /^1 undone, 4 kept: /);
     assert.deepEqual(receipt.kept.map((k) => `${k.issueKey} ${k.reason}`).sort(), [
       'PW-1 cannot be undone', 'PW-2 changed since', 'PW-3 approved by a person', 'PW-3 passed policy in Pit Lane',
     ]);
-    assert.equal(state.issues['PW-1'].duedate, null);
+    assert.equal(state.issues['PW-1'].summary, 'Old');
+    assert.equal(state.issues['PW-2'].summary, 'By a person');
     assert.equal(state.issues['PW-3'].priority.name, 'Highest');
-    assert.equal(state.issues['PW-3'].summary, 'Clean');
 
     state.visible = ['PW-1'];
-    const seen = (await app.resolver('getTower')).receipt;
-    assert.deepEqual(seen.kept.map((k) => k.issueKey), ['PW-1']);
-    assert.match(seen.summary, /4 kept/);
+    const banner = (await app.resolver('getTower')).receipt;
+    assert.deepEqual(banner.kept.map((k) => k.issueKey), ['PW-1']);
+    assert.match(banner.summary, /4 kept/);
   });
 
-  it('sweeps every row, not only the first page', async () => {
-    for (let i = 0; i < 510; i += 1) {
-      await sqlStore.insertEvent({ id: `e${i}`, ts: Date.now(), actor_id: 'bot', actor_kind: 'app', agent_name: 'bot', lane: 'trackwatch', issue_key: 'PW-1', project_key: 'PW', event_type: 'update', field_id: 'description', verdict: 'GREEN' });
-    }
-    await blackFlag({ agentName: 'bot' }, ctx);
+  it('takes a field edited several times back to the value before the first edit', async () => {
+    await noGuards();
+    await chain('summary', ['Old', 'A', 'B', 'A', 'C']);
+    await chain('priority', ['3', '1', '2']);
+    await chain('status', ['1', '3', '9']);
+    state.db.exec('UPDATE agent_events SET ts = 1 + (SELECT MAX(ts) FROM agent_events)'); // same instant: the changelog ids decide
+    const seen = await preview('AutoBot');
+    assert.deepEqual(seen.counts, { ...NOTHING, undo: 8 });
+    assert.deepEqual(seen.fields.find((f) => f.field === 'summary'), { issueKey: 'PW-1', field: 'summary', edits: 4, now: 'C', after: 'Old' });
+    await confirm(seen.previewId);
     await drain();
-    assert.equal((await app.resolver('getTower')).receipt.keptCount, 510);
+    const { summary, priority, status } = state.issues['PW-1'];
+    assert.deepEqual([summary, priority.name, status.name], ['Old', 'Medium', 'To Do']);
+    assert.equal((await app.resolver('getTower')).receipt.summary, '8 undone');
   });
 
+  it('stops at a value someone else set, and never reaches past it', async () => {
+    await chain('summary', ['Old', 'A']);
+    state.issues['PW-1'].summary = 'Human';
+    await chain('summary', ['Human', 'B']);
+    const seen = await preview('AutoBot');
+    assert.deepEqual(seen.counts, { ...NOTHING, undo: 1, changed: 1 });
+    await confirm(seen.previewId);
+    await drain();
+    assert.equal(state.issues['PW-1'].summary, 'Human');
+    // Set back by a person to what an older edit had written: still theirs
+    await chain('labels', ['a', 'b', 'c']);
+    state.issues['PW-1'].labels = ['b'];
+    assert.deepEqual((await preview('AutoBot')).counts, { ...NOTHING, changed: 3 });
+  });
+
+  it('leaves alone what arrives or changes between preview and confirm', async () => {
+    state.issues['PW-2'] = structuredClone(state.issues['PW-1']);
+    state.issues['PW-3'] = structuredClone(state.issues['PW-1']);
+    for (const key of ['PW-1', 'PW-2', 'PW-3']) await chain('summary', ['Old', 'A', 'B'], key);
+    const seen = await preview('AutoBot');
+    assert.equal(seen.counts.undo, 6);
+    await chain('labels', ['a', 'late'], 'PW-1'); // new edit, other field
+    await chain('summary', ['B', 'C'], 'PW-2'); // new edit, same field
+    state.issues['PW-3'].summary = 'A'; // a person went back one step
+    await confirm(seen.previewId);
+    await drain();
+    assert.deepEqual([state.issues['PW-1'].summary, state.issues['PW-1'].labels], ['Old', ['late']]);
+    assert.equal(state.issues['PW-2'].summary, 'C');
+    assert.equal(state.issues['PW-3'].summary, 'A');
+    assert.equal((await app.resolver('getTower')).receipt.summary, '2 undone, 4 kept: changed since');
+  });
+
+  it('is for admins, and only for the preview they made themselves', async () => {
+    await chain('summary', ['Old', 'New']);
+    const { previewId } = await preview('AutoBot');
+    await assert.rejects(confirm(previewId, 'someone'), /expired/);
+    state.isAdmin = false;
+    await assert.rejects(preview('AutoBot'), /Administrator/);
+    await assert.rejects(confirm(previewId), /Administrator/);
+    assert.equal(state.queue.length, 0);
+    state.isAdmin = true;
+    await assert.rejects(preview('AutoBot', 9999), /15 minutes/);
+  });
+
+  it('counts issues the viewer cannot browse, and leaves them out', async () => {
+    state.issues['SEC-1'] = structuredClone(state.issues['PW-1']);
+    await chain('summary', ['Old', 'New']);
+    await chain('summary', ['Old', 'New'], 'SEC-1');
+    state.visible = ['PW-1'];
+    const seen = await preview('AutoBot');
+    assert.deepEqual(seen.counts, { ...NOTHING, undo: 1, hidden: 1 });
+    assert.ok(!JSON.stringify(seen).includes('SEC-1'));
+    await confirm(seen.previewId);
+    await drain();
+    assert.equal(state.issues['SEC-1'].summary, 'New');
+  });
+
+  it('predicts a status change with no way back', async () => {
+    await noGuards();
+    await chain('status', ['1', '3']);
+    delete state.statuses[1];
+    const seen = await preview('AutoBot');
+    assert.deepEqual(seen.counts, { ...NOTHING, cannot: 1 });
+    assert.equal(seen.previewId, null);
+  });
+
+  it('covers the newest 300 edits and says when there are more', async () => {
+    const add = (i) => sqlStore.insertEvent({ id: `e${i}`, ts: Date.now(), actor_id: 'bot', actor_kind: 'app', agent_name: 'bot', lane: 'trackwatch', issue_key: 'PW-1', project_key: 'PW', event_type: 'update', field_id: 'description', verdict: 'GREEN' });
+    for (let i = 0; i < 300; i += 1) await add(i);
+    assert.equal((await preview('bot')).truncated, false);
+    await add(300);
+    const seen = await preview('bot');
+    assert.deepEqual([seen.truncated, seen.counts.cannot], [true, 300]);
+  });
+});
+
+describe('undo outcome', () => {
   it('a late failure cannot overwrite a revert that already happened', async () => {
     const { eventId } = await update('summary', 'x');
     await sqlStore.markReverted(eventId, 'h', 1);
@@ -570,22 +707,32 @@ describe('what Jira holds differs from the request', () => {
 });
 
 describe('demo', () => {
-  const run = (scene) => app.resolver('runDemo', { scene }, 'admin');
+  const run = (scene, projectId = '1') => app.resolver('runDemo', { scene, projectId }, 'admin');
+  const demo = async () => (await app.resolver('getTower')).demo;
+  const seed = async () => { await run('all'); await drain(); };
 
-  it('makes real writes on its own issues, logs each once, and the real sweep undoes them', async () => {
+  it('seeds in the queue: real writes, a suspension, nothing undone until the admin presses Rewind', async () => {
     const untouched = structuredClone(state.issues['PW-1']);
-    const { message } = await run('all');
-    assert.match(message, /black-flagged/);
+    assert.deepEqual((await app.resolver('demoProjects')).projects, [{ id: '1', key: 'DEMO', name: 'Demo project' }]);
+    await run('all');
+    assert.deepEqual([state.queue.map((q) => q.type), state.issues['DEMO-1'], (await demo()).state], [['demo'], undefined, 'queued']);
+    await assert.rejects(run('all'), /already/);
+    await drain();
+    assert.equal((await demo()).state, 'done');
+    assert.match((await demo()).message, /suspended/);
     assert.equal(rows().filter((r) => r.agent_name === 'release-bot').length, 14);
     assert.ok(rows().every((r) => r.attribution_source === 'demo'));
-    assert.deepEqual(state.queue.map((q) => q.type), ['sweep']);
+    assert.match(state.issues['DEMO-2'].summary, /auto-triaged/);
     for (const w of state.writes) {
       assert.equal((await onIssueEvent(edit({ webhookTraceValue: w.trace, issue: { key: w.key } }))).skipped, true);
     }
+
+    const seen = await preview('release-bot');
+    assert.deepEqual(seen.counts, { ...NOTHING, undo: 13, changed: 1 });
+    await confirm(seen.previewId);
     await drain();
     const { receipt, rows: tower, hasDemo } = await app.resolver('getTower');
     assert.equal(receipt.summary, '13 undone, 1 kept: changed since');
-    assert.ok(rows().every((r) => r.outcome !== 'revert_failed'));
     assert.ok(hasDemo && tower.every((r) => r.simulated));
     assert.deepEqual(state.issues['DEMO-2'].labels, []);
     assert.deepEqual(state.issues['PW-1'], untouched);
@@ -598,11 +745,18 @@ describe('demo', () => {
     await assert.rejects(run('all'), /Reset/);
   });
 
+  it('is for admins, in a project they can open', async () => {
+    await assert.rejects(run('all', '99'), /project/i);
+    state.isAdmin = false;
+    await assert.rejects(run('all'), /Administrator/);
+    await assert.rejects(app.resolver('demoProjects'), /Administrator/);
+    assert.equal(state.queue.length, 0);
+  });
+
   it('reset removes only demo records', async () => {
     const real = await update('priority', 'Highest');
     await savePolicies([{ id: 'custom', type: 'field_guard', enabled: true, fields: ['priority'], action: 'HOLD' }]);
-    await run('all');
-    await drain();
+    await seed();
     await run('reset');
     assert.deepEqual(Object.keys(state.issues), ['PW-1']);
     assert.deepEqual(rows().map((r) => r.id), [real.eventId]);
@@ -610,26 +764,55 @@ describe('demo', () => {
     assert.equal((await app.resolver('getPolicies')).policies[0].id, 'custom');
     assert.deepEqual(await getAllFlags(), {});
     const tower = await app.resolver('getTower');
-    assert.deepEqual([tower.receipt, tower.hasDemo], [null, false]);
+    assert.deepEqual([tower.receipt, tower.hasDemo, tower.demo], [null, false, null]);
   });
 
-  it('says when issues cannot be created or deleted, and keeps the ones left on record', async () => {
+  it('a failed seed says why, and a partly failed one can be reset', async () => {
     state.createError = 400;
-    await assert.rejects(run('all'), /Could not create demo issues.*400/);
+    await seed();
+    assert.deepEqual([(await demo()).state, state.queue], ['failed', []]);
+    assert.match((await demo()).message, /DEMO.*400/);
     state.createError = null;
-    await run('all');
+    state.readError = 500; // issues get created, then the edits fail
+    await seed();
+    assert.match((await demo()).message, /part way.*500/);
+    assert.ok(state.issues['DEMO-1']);
+    state.readError = null;
     state.deleteError = 403;
     await assert.rejects(run('reset'), /Could not delete DEMO-1/);
     assert.equal((await app.resolver('getTower')).hasDemo, true);
     state.deleteError = null;
     await run('reset');
     assert.equal(state.issues['DEMO-1'], undefined);
+    await seed();
+    assert.equal((await demo()).state, 'done');
+  });
+
+  it('reset is refused while a seed runs, and a seed reset after stalling never starts', async () => {
+    await run('all');
+    const [job] = state.queue;
+    await assert.rejects(run('reset'), /still/);
+    state.afterWrite = () => { state.duringSeed ??= run('reset').then(() => 'reset ran', (e) => e.message); };
+    await drain();
+    assert.match(await state.duringSeed, /still/);
+    state.afterWrite = null;
+    await revertConsumer({ body: job }); // delivered twice
+    assert.equal(rows().filter((r) => r.agent_name === 'release-bot').length, 14);
+    await run('reset');
+
+    await run('all');
+    const stalled = state.kv.get('demo:run');
+    state.kv.set('demo:run', { ...stalled, at: Date.now() - 3600_000 });
+    assert.equal((await demo()).state, 'failed');
+    await run('reset');
+    await drain();
+    assert.deepEqual(Object.keys(state.issues), ['PW-1']);
   });
 
   it('refuses to run over a real agent with the same name', async () => {
     state.kv.set('registry:x', { displayName: 'release-bot' });
     await assert.rejects(run('all'), /release-bot/);
-    assert.equal(state.issues['DEMO-1'], undefined);
+    assert.equal(state.queue.length, 0);
   });
 });
 
@@ -711,10 +894,10 @@ describe('rule replay', () => {
     const before = rows();
     const guard = { type: 'field_guard', fields: ['duedate'], severity: 'YELLOW' };
     const { samples, ...counts } = await replay({ ...guard, action: 'HOLD' });
-    assert.deepEqual(counts, { checked: 3, flagged: 2, undone: 0, held: 1, denied: 0 });
+    assert.deepEqual(counts, { checked: 3, flagged: 2, undoable: 2, suspended: 0, held: 1, denied: 0 });
     state.visible = ['PW-1'];
     const undo = await replay({ ...guard, action: 'REVERT' });
-    assert.equal(undo.undone, 2);
+    assert.deepEqual([undo.flagged, undo.undoable], [2, 2]); // undone edits count as flagged too
     assert.ok(undo.samples.length === 2 && undo.samples.every((r) => r.issueKey === 'PW-1'));
     assert.deepEqual(rows(), before);
     assert.equal(state.queue.length, 0);
@@ -722,13 +905,22 @@ describe('rule replay', () => {
     await assert.rejects(replay(guard), /Administrator/);
   });
 
-  it('replays a rate limit over its own window', async () => {
+  it('replays a rate limit over its own window, including what follows the suspension', async () => {
     for (let i = 0; i < 4; i += 1) await agentEdit();
-    const rate = { type: 'rate_limit', limit: 1, windowMinutes: 1, action: 'HOLD' };
+    const rate = { type: 'rate_limit', limit: 1, windowMinutes: 1, action: 'REVERT' };
     const res = await replay(rate);
-    assert.deepEqual([res.flagged, res.undone], [1, 2]);
-    state.db.exec("UPDATE agent_events SET ts = ts - 600000 * (SELECT COUNT(*) FROM agent_events b WHERE b.id < agent_events.id)");
-    assert.deepEqual([(await replay(rate)).flagged, (await replay({ ...rate, windowMinutes: 60 })).undone], [0, 2]);
+    assert.deepEqual([res.flagged, res.suspended, res.undoable], [3, 1, 0]);
+    // One edit every ten minutes, and one more a day later: suspended agents stay suspended until an admin acts
+    const ids = rows().map((r) => r.id);
+    ids.forEach((id, i) => state.db.exec(`UPDATE agent_events SET ts = ts - ${(i === 3 ? 0 : 86400_000 + (3 - i) * 600_000)} WHERE id = '${id}'`));
+    assert.equal((await replay(rate)).flagged, 0);
+    assert.deepEqual([(await replay({ ...rate, windowMinutes: 60 })).flagged], [3]);
+  });
+
+  it('does not promise to undo what cannot be undone', async () => {
+    await agentEdit({}, { fieldId: 'description' });
+    const res = await replay({ type: 'field_guard', fields: ['description'], action: 'REVERT' });
+    assert.deepEqual([res.flagged, res.undoable], [1, 0]);
   });
 });
 
@@ -737,5 +929,30 @@ describe('agent deletions', () => {
     await agentEdit({ eventType: 'avi:jira:deleted:issue', issue: { key: 'GONE-1' }, changelog: undefined });
     assert.equal(rows()[0].verdict, 'RED');
     assert.equal(state.queue.length, 0);
+  });
+});
+
+describe('SQL migrations', () => {
+  const V1 = `CREATE TABLE agent_events (id VARCHAR(36) PRIMARY KEY, ts BIGINT NOT NULL, actor_id VARCHAR(128) NOT NULL, actor_kind VARCHAR(32) NOT NULL,
+    agent_name VARCHAR(255), on_behalf_of VARCHAR(128), attribution_source VARCHAR(32), lane VARCHAR(16) NOT NULL, issue_key VARCHAR(64) NOT NULL,
+    project_key VARCHAR(32) NOT NULL, event_type VARCHAR(64) NOT NULL, field_id VARCHAR(128), changelog_id VARCHAR(64), from_val TEXT, to_val TEXT,
+    from_str TEXT, to_str TEXT, verdict VARCHAR(16) NOT NULL, policy_ids TEXT, reasons TEXT, reverted TINYINT DEFAULT 0, reverted_by VARCHAR(128), reverted_at BIGINT)`;
+  const names = ['v001_agent_events', 'v002_outcome', 'v003_idx_changelog'];
+  const indexed = () => state.db.prepare("SELECT name FROM sqlite_master WHERE type = 'index' AND name = 'idx_changelog'").all().length;
+
+  it('a fresh install runs all three once', async () => {
+    assert.deepEqual(state.migrations, names);
+    await sqlStore.runMigrations();
+    assert.deepEqual([state.migrations, indexed()], [names, 1]);
+  });
+
+  it('an installed v001 with rows gets the column and the index, and keeps its rows', async () => {
+    reset();
+    state.db.exec(V1);
+    state.migrations = [names[0]];
+    state.db.exec(`INSERT INTO agent_events (id, ts, actor_id, actor_kind, lane, issue_key, project_key, event_type, verdict) VALUES ('old', ${Date.now()}, 'a', 'app', 'trackwatch', 'PW-1', 'PW', 'update', 'YELLOW')`);
+    const upgraded = await import('../src/store/sql.js?upgraded'); // a new instance: the install event does not fire on upgrade
+    const [row] = await upgraded.listEvents();
+    assert.deepEqual([row.id, row.outcome, state.migrations, indexed()], ['old', 'applied', names, 1]);
   });
 });

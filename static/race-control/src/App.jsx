@@ -12,6 +12,9 @@ import { TelemetryChart } from './components/TelemetryChart';
 import { TelemetryFeed } from './components/TelemetryFeed';
 import { ReviewQueue } from './components/ReviewQueue';
 import { AgentPanel } from './components/AgentPanel';
+import { RewindDialog } from './components/RewindDialog';
+import { SeedDialog } from './components/SeedDialog';
+import { formatTime } from './time';
 
 function formatAge(ts) {
   const sec = Math.max(0, Math.floor((Date.now() - ts) / 1000));
@@ -48,6 +51,10 @@ export default function App() {
   const [receipt, setReceipt] = useState(null);
   const [dismissedReceipt, setDismissedReceipt] = useState(null);
   const [hasDemo, setHasDemo] = useState(false);
+  const [demo, setDemo] = useState(null);
+  const [dismissedDemo, setDismissedDemo] = useState(null);
+  const [seedOpen, setSeedOpen] = useState(false);
+  const [rewindAgent, setRewindAgent] = useState(null);
   const [live, setLive] = useState(false);
   const [isAdmin, setIsAdmin] = useState(false);
   const [loading, setLoading] = useState(true);
@@ -77,6 +84,7 @@ export default function App() {
       setBlackFlagAll(Boolean(tRes?.blackFlagAll));
       setReceipt(tRes?.receipt || null);
       setHasDemo(Boolean(tRes?.hasDemo));
+      setDemo(tRes?.demo || null);
       setFeed(fRes?.events || []);
       setQueue(qRes || { held: [], violations: [], resolved: [] });
       setIsAdmin(Boolean(pRes?.isAdmin));
@@ -159,7 +167,7 @@ export default function App() {
   const handleBlackFlag = async (agentKey) => {
     try {
       await invoke('blackFlag', { agentName: agentKey, reason: 'Suspended from Race Control' });
-      pushToast(`Black-flagged ${agentKey}`);
+      setRewindAgent(agentKey);
       await refresh();
     } catch (err) {
       pushToast('Admin required', err?.message);
@@ -169,7 +177,7 @@ export default function App() {
   const handleRestore = async (agentKey) => {
     try {
       await invoke('restore', { agentName: agentKey });
-      pushToast(`Restored ${agentKey} to Green`);
+      pushToast(`Restored ${agentKey}`);
       await refresh();
     } catch (err) {
       pushToast('Admin required', err?.message);
@@ -180,7 +188,7 @@ export default function App() {
     try {
       const res = await invoke('blackFlagAll', { enabled: !blackFlagAll });
       setBlackFlagAll(Boolean(res?.blackFlagAll));
-      pushToast(res?.blackFlagAll ? 'Red Flag active: all agents suspended' : 'Red Flag lifted');
+      pushToast(res?.blackFlagAll ? 'All agents are suspended' : 'Black flag lifted for all');
       await refresh();
     } catch (err) {
       pushToast('Admin required', err?.message);
@@ -226,17 +234,20 @@ export default function App() {
     }
   };
 
-  const handleRunDemo = async () => {
-    setBusyDemo(true);
+  const handleRunDemo = async (projectId) => {
     try {
-      const res = await invoke('runDemo', { scene: 'all' });
-      pushToast('Demo running', res?.message);
+      const res = await invoke('runDemo', { scene: 'all', projectId });
+      pushToast('Demo started', res?.message);
     } catch (err) {
-      pushToast('Demo failed', err?.message);
-    } finally {
-      await refresh(); // also after a failure: some issues may exist and need Reset
-      setBusyDemo(false);
+      pushToast('Demo not started', err?.message);
     }
+    setSeedOpen(false);
+    await refresh();
+  };
+
+  const handleRewindStarted = (res) => {
+    setRewindAgent(null);
+    pushToast(`Rewinding ${res.agentKey}`, `Undoing ${res.count} edit(s). A receipt appears here when it is done.`);
   };
 
   const handleResetDemo = async () => {
@@ -255,8 +266,11 @@ export default function App() {
   const hasBlack = blackFlagAll || tower.some((r) => r.flag === 'BLACK');
   const hasYellow = queue.held.length > 0 || tower.some((r) => r.flag === 'YELLOW' || r.flag === 'RED');
   const sessionFlag = hasBlack ? 'BLACK' : hasYellow ? 'YELLOW' : 'GREEN';
+  const demoRunning = ['queued', 'running'].includes(demo?.state);
   const latestTs = feed[0]?.ts ? Number(feed[0].ts) : null;
   const showReceipt = receipt && receipt.id !== dismissedReceipt && Date.now() - receipt.at < 3600_000;
+  // Once there is a receipt, the demo has told its story
+  const showDemo = demo && isAdmin && demo.id !== dismissedDemo && !(demo.state === 'done' && showReceipt);
 
   return (
     <Box padding="space.200">
@@ -272,19 +286,34 @@ export default function App() {
           isAdmin={isAdmin}
           blackFlagAll={blackFlagAll}
           busyDemo={busyDemo}
+          demoRunning={demoRunning}
+          suspended={tower.filter((r) => r.flag === 'BLACK')}
+          onRewind={setRewindAgent}
           onToggleBlackFlagAll={handleToggleBlackFlagAll}
           onExportCsv={handleExportCsv}
-          onRunDemo={handleRunDemo}
+          onRunDemo={() => setSeedOpen(true)}
           onResetDemo={handleResetDemo}
           onRefresh={refresh}
         />
       </PanelBoundary>
 
+      {showDemo && (
+        <Box paddingBlockEnd="space.200">
+          <SectionMessage
+            appearance={demo.state === 'failed' ? 'error' : 'information'}
+            title={demoRunning ? `Creating the demo in ${demo.projectKey}` : demo.state === 'failed' ? 'The demo could not be created' : `The demo is ready in ${demo.projectKey}`}
+          >
+            <Text>{demoRunning ? 'Creating nine issues and running the agents on them. This can take a minute.' : demo.message}</Text>
+            {!demoRunning && <Button appearance="subtle" onClick={() => setDismissedDemo(demo.id)}>Dismiss</Button>}
+          </SectionMessage>
+        </Box>
+      )}
+
       {showReceipt && (
         <Box paddingBlockEnd="space.200">
           <SectionMessage appearance={receipt.keptCount ? 'warning' : 'success'} title={`${receipt.agentKey}: ${receipt.summary}`}>
             <Text>
-              Black-flag sweep of direct edits from the last 60 minutes, {new Date(receipt.at).toLocaleTimeString()}, triggered by {receipt.by}.
+              Rewind by {receipt.by}, {formatTime(receipt.at)}.
             </Text>
             <ButtonGroup>
               <Button appearance="subtle" onClick={() => setSelectedAgent(receipt.agentKey)}>See receipt</Button>
@@ -308,8 +337,8 @@ export default function App() {
           description="Connect Rovo, Jira Automation, or MCP to start capturing live agent telemetry."
           primaryAction={
             isAdmin ? (
-              <Button appearance="subtle" isDisabled={busyDemo} onClick={handleRunDemo}>
-                {busyDemo ? 'Seeding...' : 'Seed demo'}
+              <Button appearance="subtle" isDisabled={busyDemo || demoRunning} onClick={() => setSeedOpen(true)}>
+                {demoRunning ? 'Creating demo...' : 'Seed demo'}
               </Button>
             ) : null
           }
@@ -335,14 +364,14 @@ export default function App() {
             <ButtonGroup>
               <Button appearance={laneFilter === 'ALL' ? 'primary' : 'default'} onClick={() => setLaneFilter('ALL')}>All lanes</Button>
               <Button appearance={laneFilter === 'pitlane' ? 'primary' : 'default'} onClick={() => setLaneFilter('pitlane')}>Pit Lane</Button>
-              <Button appearance={laneFilter === 'trackwatch' ? 'primary' : 'default'} onClick={() => setLaneFilter('trackwatch')}>Track Watch</Button>
+              <Button appearance={laneFilter === 'trackwatch' ? 'primary' : 'default'} onClick={() => setLaneFilter('trackwatch')}>Direct</Button>
             </ButtonGroup>
             <Button appearance={flaggedOnly ? 'warning' : 'default'} onClick={() => setFlaggedOnly((v) => !v)}>
               {flaggedOnly ? 'Flagged only: ON' : 'Flagged only'}
             </Button>
           </Inline>
 
-          <div className={`pw-cockpit-grid${selectedAgent ? ' has-agent' : ''}`}>
+          <div className="pw-cockpit-grid">
             <PanelBoundary>
               <TimingTower
                 rows={tower}
@@ -367,6 +396,7 @@ export default function App() {
             </Stack>
 
             {selectedAgent && (
+              <div className="pw-cockpit-full">
               <PanelBoundary>
                 <AgentPanel
                   agentKey={selectedAgent}
@@ -377,9 +407,11 @@ export default function App() {
                   onRestore={handleRestore}
                   onRevert={handleRevert}
                   onGenerateReport={(key) => invoke('stewardReport', { agentKey: key })}
+                  onRewind={setRewindAgent}
                   onClose={() => setSelectedAgent(null)}
                 />
               </PanelBoundary>
+              </div>
             )}
 
             <div className="pw-cockpit-full">
@@ -390,6 +422,9 @@ export default function App() {
           </div>
         </Stack>
       )}
+
+      {rewindAgent && <RewindDialog agentKey={rewindAgent} onStarted={handleRewindStarted} onClose={() => setRewindAgent(null)} />}
+      {seedOpen && <SeedDialog onSeed={handleRunDemo} onClose={() => setSeedOpen(false)} />}
 
       <FlagGroup onDismissed={(id) => setToasts((prev) => prev.filter((t) => t.id !== id))}>
         {toasts.map((t) => (

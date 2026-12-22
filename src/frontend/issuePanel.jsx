@@ -18,8 +18,13 @@ const VERDICT_APPEARANCE = {
   RED: 'removed',
   BLACK: 'default',
 };
+const VERDICT_LABEL = { GREEN: 'OK', YELLOW: 'Needs review', RED: 'Needs review', BLACK: 'Suspended' };
 
 const OUTCOME_LABEL = { held: 'Held', denied: 'Denied', blocked: 'Blocked', kept: 'Not undone', revert_failed: 'Auto-revert failed' };
+
+const isWritten = (ev) => !ev.reverted && !['held', 'denied', 'blocked'].includes(ev.outcome);
+const isApproved = (ev) => isWritten(ev) && ev.lane === 'pitlane' && ev.verdict !== 'GREEN';
+const isSettled = (ev) => !isWritten(ev) || isApproved(ev);
 
 function formatAgo(ts) {
   if (!ts) return '';
@@ -158,9 +163,10 @@ const IssuePanel = () => {
           <Inline key={ev.id} space="space.100" spread="space-between" alignBlock="center">
             <Stack space="space.025">
               <Inline space="space.075" alignBlock="center">
-                <Lozenge appearance={VERDICT_APPEARANCE[ev.verdict] || 'default'}>{ev.verdict}</Lozenge>
+                {!isSettled(ev) && <Lozenge appearance={VERDICT_APPEARANCE[ev.verdict]}>{VERDICT_LABEL[ev.verdict]}</Lozenge>}
+                {isApproved(ev) && <Lozenge appearance="success">Approved</Lozenge>}
                 <Lozenge appearance={ev.lane === 'pitlane' ? 'inprogress' : 'default'}>
-                  {ev.lane === 'pitlane' ? 'PIT' : 'TRK'}
+                  {ev.lane === 'pitlane' ? 'Pit Lane' : 'Direct'}
                 </Lozenge>
                 <Text weight="medium">{ev.agent_name || ev.actor_id}</Text>
                 {ev.attribution_source === 'demo' && <Lozenge appearance="new">Simulated</Lozenge>}
@@ -175,7 +181,7 @@ const IssuePanel = () => {
                 {ev.from_str ?? ev.from_val ?? '(empty)'} to {ev.to_str ?? ev.to_val ?? '(empty)'}
               </Text>
             </Stack>
-            {!ev.reverted && !['held', 'denied', 'blocked'].includes(ev.outcome) && ev.verdict !== 'GREEN' && (
+            {isWritten(ev) && ev.verdict !== 'GREEN' && (
               <Button
                 appearance="subtle"
                 spacing="compact"

@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import { Queue } from '@forge/events';
 import { resolveActor } from '../attribution/resolve.js';
-import { evaluate } from '../policy/evaluate.js';
+import { evaluate, AUTO } from '../policy/evaluate.js';
 import { kv, getPolicies, getRegistryMap, getSettings, agentNames, getFlag } from '../store/kv.js';
 import { insertEvent, countByWindow, loggedChangelogIds, runMigrations } from '../store/sql.js';
 import { blackFlag, isRateLimitBlack } from '../pitlane/governedUpdate.js';
@@ -127,17 +127,16 @@ export async function processIssueEvent(event, { lane = 'trackwatch', bypassTrac
     await insertEvent(row);
     createdIds.push(row.id);
 
-    if (isRateLimitBlack(evalRes)) {
-      rateLimitReason = evalRes.reasons.join('; ');
-    } else if (evalRes.action === 'REVERT' || evalRes.verdict === 'BLACK') {
-      await revertQueue.push({ body: { type: 'revert', eventId: row.id, issueKey, by: 'pitwall-auto' } });
+    if (isRateLimitBlack(evalRes)) rateLimitReason = evalRes.reasons.join('; ');
+    if (evalRes.action === 'REVERT') {
+      await revertQueue.push({ body: { type: 'revert', eventId: row.id, issueKey, by: AUTO } });
     }
     await publishFeedEvent({ id: row.id, verdict: evalRes.verdict, issueKey });
   }
 
-  // After every row is logged, so one sweep covers them all. Re-read: a parallel event may have flagged it already
+  // Suspends and alerts, undoes nothing. Re-read: a parallel event may have flagged it already
   if (rateLimitReason && (await getFlag(names))?.state !== 'BLACK') {
-    await blackFlag({ agentName: names[0], reason: rateLimitReason }, { accountId: 'pitwall-auto' }, { skipPermCheck: true });
+    await blackFlag({ agentName: names[0], reason: rateLimitReason }, { accountId: AUTO }, { skipPermCheck: true });
   }
 
   return { skipped: false, createdIds };

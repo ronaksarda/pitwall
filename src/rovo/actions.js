@@ -170,7 +170,7 @@ export async function aBlackFlag(payload = {}, context = {}) {
     const flag = await blackFlag({ agentName, reason }, { accountId: callerId(context) });
     return {
       flag,
-      summary: `BLACK flag active for ${agentName}: ${flag.reason}`,
+      summary: `${agentName} is suspended: ${flag.reason}. Nothing was undone. A Jira admin can preview and undo its earlier direct edits with Rewind in Race Control.`,
     };
   } catch (err) {
     return safeError(err);

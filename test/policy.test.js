@@ -38,6 +38,13 @@ describe('policy.evaluate', () => {
     assert.equal(res.action, 'REVERT');
   });
 
+  it('an automatic suspension flags direct edits without undoing them, and still denies in Pit Lane', () => {
+    const flags = { 'release-bot': { state: 'BLACK', by: 'pitwall-auto' } };
+    const direct = evaluate({ ...baseInput, lane: 'trackwatch', fieldId: 'summary' }, DEFAULT_POLICIES, {}, flags);
+    assert.deepEqual([direct.verdict, direct.action], ['BLACK', 'HOLD']);
+    assert.equal(evaluate({ ...baseInput, lane: 'pitlane' }, DEFAULT_POLICIES, {}, flags).action, 'DENY');
+  });
+
   it('unregistered agent in pitlane is forced YELLOW + HOLD', () => {
     const res = evaluate(
       { ...baseInput, lane: 'pitlane', agentKey: 'unknown-bot', registered: false },
@@ -149,6 +156,8 @@ describe('policy.evaluate', () => {
 
     const r13 = evaluate(baseInput, DEFAULT_POLICIES, { changesInWindow: 12 }, {});
     assert.equal(r13.verdict, 'BLACK');
+    const undoing = DEFAULT_POLICIES.map((p) => ({ ...p, action: 'REVERT' }));
+    for (const n of [6, 12]) assert.equal(evaluate(baseInput, undoing, { changesInWindow: n }, {}).action, 'HOLD');
   });
 
   it('disabled rules are ignored', () => {

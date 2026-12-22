@@ -4,7 +4,7 @@ import { filterVisible } from '../jira/client.js';
 
 const TTL_SECONDS = 30 * 86400;
 
-// One receipt per black-flag sweep. kept: [{ issueKey, field, event_type, reason }]
+// One receipt per Rewind. kept: [{ issueKey, field, event_type, reason }]
 export async function saveReceipt({ agentKey, by, reverted, kept }) {
   const reasons = {};
   for (const k of kept) reasons[k.reason] = (reasons[k.reason] || 0) + 1;
@@ -16,7 +16,7 @@ export async function saveReceipt({ agentKey, by, reverted, kept }) {
     reverted,
     keptCount: kept.length,
     reasons,
-    kept: kept.slice(0, 1000), // shortcut: KVS values are capped at 240 KB, move to SQL if sweeps get larger
+    kept: kept.map(({ issueKey, field, event_type, reason }) => ({ issueKey, field, event_type, reason })),
   };
   await kv.set(`receipt:${receipt.id}`, receipt, { ttl: TTL_SECONDS });
 }

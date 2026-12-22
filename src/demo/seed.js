@@ -1,13 +1,17 @@
 import crypto from 'node:crypto';
+import { Queue } from '@forge/events';
 import { kv, getRegistryMap, resolveAgentKey, getFlag } from '../store/kv.js';
 import { deleteDemoEvents, getEventById } from '../store/sql.js';
 import { jiraClient } from '../jira/client.js';
 import { governedUpdate } from '../pitlane/governedUpdate.js';
+import { publishFeedEvent } from '../realtime/publish.js';
 import { processIssueEvent } from '../events/onIssueEvent.js';
 import { listReceipts } from '../revert/receipts.js';
 import { logError } from '../log.js';
 
 const ISSUES_KEY = 'demo:issues';
+const RUN_KEY = 'demo:run';
+const RUN_LIMIT_MS = 16 * 60_000; // Forge stops the consumer after 15 minutes
 const BULK_EDITOR = 'release-bot';
 const RULE_BREAKER = 'docs-writer';
 const REQUESTER = 'triage-agent';
@@ -29,26 +33,30 @@ const TITLES = [...BULK_TITLES, HOLD_TITLE, VIOLATION_TITLE].map((t) => `[Pit Wa
 // Track Watch skips our own traces, so each demo edit is logged once, by logEdit
 const demoTrace = () => `pitwall-demo-${crypto.randomUUID()}`;
 
-async function createDemoIssues() {
-  let reason = 'no project you can browse has a standard issue type';
-  for (const project of (await jiraClient.searchProjects()).slice(0, 5)) {
-    const type = (project.issueTypes || []).find((t) => !t.subtask && !t.hierarchyLevel);
-    if (!type) continue;
-    try {
-      const keys = await jiraClient.createIssues(
-        TITLES.map((summary) => ({ fields: { project: { id: project.id }, issuetype: { id: type.id }, summary } })),
-        demoTrace()
-      );
-      // Recorded before anything else, so Reset can always find them
-      await kv.set(ISSUES_KEY, keys);
-      if (keys.length === TITLES.length) return keys;
-      reason = `Jira created ${keys.length} of ${TITLES.length}. Use Reset to delete them`;
-      break;
-    } catch (err) {
-      reason = err.message;
-    }
+const standardType = (project) => (project.issueTypes || []).find((t) => !t.subtask && !t.hierarchyLevel);
+
+async function usableProjects() {
+  return (await jiraClient.searchProjects()).filter(standardType);
+}
+
+export async function demoProjects() {
+  return { projects: (await usableProjects()).map(({ id, key, name }) => ({ id, key, name })) };
+}
+
+async function createDemoIssues({ project, typeId }) {
+  let keys;
+  try {
+    keys = await jiraClient.createIssues(
+      TITLES.map((summary) => ({ fields: { project: { id: project.id }, issuetype: { id: typeId }, summary } })),
+      demoTrace()
+    );
+  } catch (err) {
+    throw new Error(`Could not create demo issues in ${project.key}: ${err.message}. Try another project.`);
   }
-  throw new Error(`Could not create demo issues: ${reason}`);
+  // Recorded before anything else, so Reset can always find them
+  if (keys.length > 0) await kv.set(ISSUES_KEY, keys);
+  if (keys.length === TITLES.length) return keys;
+  throw new Error(`Jira created only ${keys.length} of ${TITLES.length} demo issues in ${project.key}. Use Reset to delete them.`);
 }
 
 // Real write first, then one log entry through the same path a Jira event takes
@@ -81,7 +89,7 @@ async function runBulkEdits(keys) {
       };
     })
   );
-  // Changed again before the sweep, so the receipt has something to keep
+  // Changed again afterwards, so Rewind has something to keep
   await jiraClient.putIssue(keys[0], { fields: { summary: `${TITLES[0]} (reworded)` } }, demoTrace());
   for (const { key, items } of edits) await logEdit(BULK_EDITOR, key, items);
 }
@@ -107,13 +115,44 @@ async function leaveViolation(key) {
   return (await getEventById(id)).verdict !== 'GREEN';
 }
 
-async function seedDemo() {
+function isRunning(run) {
+  return ['queued', 'running'].includes(run?.state) && Date.now() - run.at < RUN_LIMIT_MS;
+}
+
+// Seeding takes many Jira calls, so it runs in the queue consumer. This only checks and starts it.
+async function startDemo(projectId) {
+  if (isRunning(await kv.get(RUN_KEY))) throw new Error('The demo is already being created.');
   if (await kv.get(ISSUES_KEY)) throw new Error('A demo is already on the board. Use Reset first.');
   const registry = await getRegistryMap();
   const taken = DEMO_AGENTS.find((name) => registry[resolveAgentKey(registry, name)]);
   if (taken) throw new Error(`The demo needs the agent name "${taken}", but a real agent is registered under it.`);
+  const project = (await usableProjects()).find((p) => p.id === String(projectId));
+  if (!project) throw new Error('Choose a project you can browse that has a standard issue type.');
 
-  const keys = await createDemoIssues();
+  const run = { id: crypto.randomUUID(), state: 'queued', at: Date.now(), project: { id: project.id, key: project.key }, typeId: standardType(project).id };
+  await kv.set(RUN_KEY, run);
+  await new Queue({ key: 'pitwall-revert' }).push({ body: { type: 'demo', runId: run.id } });
+  return `Creating the demo in ${project.key}.`;
+}
+
+export async function runDemo(runId) {
+  const run = await kv.get(RUN_KEY);
+  // Delivered twice, or reset before it started
+  if (run?.id !== runId || run.state !== 'queued') return;
+  await kv.set(RUN_KEY, { ...run, state: 'running', at: Date.now() });
+  let end;
+  try {
+    end = { state: 'done', message: await seedDemo(run) };
+  } catch (err) {
+    logError('demo seed', null, err);
+    end = { state: 'failed', message: err.message };
+  }
+  await kv.set(RUN_KEY, { ...run, ...end, at: Date.now() });
+  await publishFeedEvent({ type: 'demo' });
+}
+
+async function seedDemo(run) {
+  const keys = await createDemoIssues(run);
   try {
     await runBulkEdits(keys.slice(0, BULK_TITLES.length));
     const [holdKey, violationKey] = keys.slice(BULK_TITLES.length);
@@ -128,8 +167,8 @@ async function seedDemo() {
     return [
       `${keys.length} demo issues created.`,
       flagged
-        ? `${BULK_EDITOR} went over the rate limit and was black-flagged. Its direct edits are being undone now.`
-        : `${BULK_EDITOR} was not black-flagged: your rate limit rule is off or changed.`,
+        ? `${BULK_EDITOR} went over the rate limit and is suspended. Nothing was undone yet: press Rewind to preview that.`
+        : `${BULK_EDITOR} was not suspended: your rate limit rule is off or changed.`,
       hold.approvalId ? 'One hold is ready to approve.' : `No hold was created: ${hold.message}.`,
       violation ? `One change by ${RULE_BREAKER} is ready to revert.` : `The ${RULE_BREAKER} change breaks none of your rules.`,
     ].join(' ');
@@ -139,6 +178,8 @@ async function seedDemo() {
 }
 
 async function resetDemo() {
+  if (isRunning(await kv.get(RUN_KEY))) throw new Error('The demo is still being created. Try Reset when it has finished.');
+  await kv.del(RUN_KEY); // a stalled run that starts after this finds no record and stops
   const keys = (await kv.get(ISSUES_KEY)) || [];
   const left = [];
   await Promise.all(
@@ -167,10 +208,22 @@ async function resetDemo() {
   return `${keys.length} demo issue(s) and all demo records deleted.`;
 }
 
-export async function hasDemo() {
-  return Boolean(await kv.get(ISSUES_KEY));
+export async function demoStatus() {
+  const [issues, run] = await Promise.all([kv.get(ISSUES_KEY), kv.get(RUN_KEY)]);
+  const stalled = ['queued', 'running'].includes(run?.state) && !isRunning(run);
+  return {
+    hasDemo: Boolean(issues),
+    demo: run
+      ? {
+          id: run.id,
+          projectKey: run.project.key,
+          state: stalled ? 'failed' : run.state,
+          message: stalled ? 'It stopped without finishing. Use Reset if demo issues were created, then try again.' : run.message,
+        }
+      : null,
+  };
 }
 
-export async function runDemoScene(scene = 'all') {
-  return { message: scene === 'reset' ? await resetDemo() : await seedDemo() };
+export async function runDemoScene(scene, projectId) {
+  return { message: scene === 'reset' ? await resetDemo() : await startDemo(projectId) };
 }

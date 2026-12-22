@@ -1,12 +1,12 @@
 import { executeRevert } from '../revert/revert.js';
-import { kv, getRegistryMap, agentNames } from '../store/kv.js';
-import { getEventById, listAllEvents, markReverted, setOutcome, NOT_APPLIED } from '../store/sql.js';
+import { getPlan, dropPlan } from '../revert/rewind.js';
+import { runDemo } from '../demo/seed.js';
+import { kv } from '../store/kv.js';
+import { getEventById, markReverted, setOutcome } from '../store/sql.js';
 import { jiraClient } from '../jira/client.js';
 import { publishFeedEvent } from '../realtime/publish.js';
 import { saveReceipt } from '../revert/receipts.js';
 import { logError } from '../log.js';
-
-const SWEEP_MINUTES = 60; // the black-flag dialog states this number
 
 const deps = {
   kv,
@@ -34,42 +34,47 @@ async function autoRevert(eventId, issueKey, by) {
   return res.reason || 'cannot be undone';
 }
 
-async function describeTrigger(by) {
-  if (by === 'pitwall-auto') return 'Rate limit';
+async function displayNameOf(by) {
   const user = await jiraClient.fetchUser(by).catch(() => null);
   return user?.displayName || by;
 }
 
-// Undo direct edits only. Pit Lane changes passed policy or a person approved them, so they stay.
-async function sweep({ agentName, by = 'pitwall-sweep' }) {
-  const rows = await listAllEvents({
-    sinceMinutes: SWEEP_MINUTES,
-    agent: agentNames(await getRegistryMap(), agentName),
-  });
+// Undo what the admin saw in a Rewind preview, newest edit of each field first, and nothing else
+async function sweep(previewId) {
+  const plan = await getPlan(previewId);
+  if (!plan) return; // queue events can arrive twice
+  const { agentKey, by, undo } = plan;
+  const kept = [...plan.kept];
+  for (const k of kept) if (k.kind !== 'pitlane') await setOutcome(k.eventId, 'kept');
   let reverted = 0;
-  const kept = [];
-  for (const row of rows) {
-    if (row.reverted || row.actor_kind === 'human' || NOT_APPLIED.includes(row.outcome)) continue;
-    let result;
-    if (row.lane === 'pitlane') {
-      // Only a GREEN Pit Lane change is written without a hold
-      result = row.verdict === 'GREEN' ? 'passed policy in Pit Lane' : 'approved by a person';
-    } else {
-      result = await autoRevert(row.id, row.issue_key, by);
-    }
+  const stuck = new Map(); // once one edit of a field stays, the older ones below it stay too
+  for (const { eventId, issueKey, field } of undo) {
+    const key = `${issueKey}|${field}`;
+    let result = stuck.get(key);
+    if (result) await setOutcome(eventId, 'kept');
+    else result = await autoRevert(eventId, issueKey, by);
     if (result === 'undone') reverted += 1;
-    else if (result) kept.push({ issueKey: row.issue_key, field: row.field_id, event_type: row.event_type, reason: result });
+    else if (result) {
+      stuck.set(key, result);
+      kept.push({ issueKey, field, reason: result });
+    }
   }
-  await saveReceipt({ agentKey: agentName, by: await describeTrigger(by), reverted, kept });
-  await publishFeedEvent({ type: 'receipt', agentName });
+  await saveReceipt({ agentKey, by: await displayNameOf(by), reverted, kept });
+  await dropPlan(previewId);
+  await publishFeedEvent({ type: 'receipt', agentName: agentKey });
 }
 
 export async function revertConsumer(event) {
   const payload = event?.body || event;
   if (!payload) return;
 
-  if (payload.type === 'sweep' && payload.agentName) {
-    await sweep(payload);
+  if (payload.type === 'sweep') {
+    if (payload.previewId) await sweep(payload.previewId);
+    return;
+  }
+
+  if (payload.type === 'demo') {
+    await runDemo(payload.runId);
     return;
   }
 

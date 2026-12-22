@@ -1,6 +1,5 @@
 import crypto from 'node:crypto';
-import { Queue } from '@forge/events';
-import { evaluate, isDenied } from '../policy/evaluate.js';
+import { evaluate, isDenied, AUTO } from '../policy/evaluate.js';
 import { kv, getPolicies, getRegistryMap, getSettings, resolveAgentKey, agentNames, getFlag } from '../store/kv.js';
 import { insertEvent, countByWindow, listEvents, setOutcome } from '../store/sql.js';
 import { jiraClient } from '../jira/client.js';
@@ -18,8 +17,6 @@ export const ALLOWED_FIELDS = new Set([
   'fixVersions',
   'status',
 ]);
-
-const revertQueue = new Queue({ key: 'pitwall-revert' });
 
 export function validateProposal({ agentName, issueKey, field }) {
   if (!agentName || typeof agentName !== 'string') throw new Error('Invalid agentName');
@@ -267,7 +264,7 @@ export async function governedUpdate(
 
   // A self-declared name proves nothing, so it may not get another agent suspended
   if (bound && isRateLimitBlack(evalRes)) {
-    await blackFlag({ agentName: agentKey, reason: evalRes.reasons.join('; ') }, { accountId: 'pitwall-auto' }, { skipPermCheck: true });
+    await blackFlag({ agentName: agentKey, reason: evalRes.reasons.join('; ') }, { accountId: AUTO }, { skipPermCheck: true });
   }
   await kv.set(idemKey, result, { ttl: 120 });
   await publishFeedEvent({ id: eventId, verdict: evalRes.verdict, issueKey });
@@ -322,6 +319,7 @@ export async function decideApproval({ approvalId, decision, reason }, ctx) {
   return approval;
 }
 
+// Undoes nothing from before: that is Rewind, which an admin previews first
 export async function blackFlag({ agentName, reason }, ctx, { skipPermCheck = false } = {}) {
   if (!agentName) throw new Error('agentName required');
   if (!skipPermCheck) {
@@ -336,7 +334,6 @@ export async function blackFlag({ agentName, reason }, ctx, { skipPermCheck = fa
   };
   const agentKey = resolveAgentKey(await getRegistryMap(), agentName);
   await kv.set(`flag:${agentKey}`, flag);
-  await revertQueue.push({ body: { type: 'sweep', agentName: agentKey, by: ctx?.accountId || 'admin' } });
   await publishFeedEvent({ type: 'black_flag', agentName: agentKey });
   return flag;
 }

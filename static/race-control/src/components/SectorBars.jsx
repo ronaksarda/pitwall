@@ -9,26 +9,29 @@ function sectorBg(state) {
   return token('color.background.success.bold');
 }
 
-export function SectorBars({ sectors = { s1: 'GREEN', s2: 'GREEN', s3: 'GREEN' } }) {
+const describe = (s) => `${s.name} rules: ${s.state === 'GREEN' ? 'none broken' : 'broken'} in the latest changes`;
+
+export function SectorBars({ sectors = {} }) {
   const list = [
-    { key: 'S1', name: 'Scope', state: sectors.s1 || 'GREEN' },
-    { key: 'S2', name: 'Fields', state: sectors.s2 || 'GREEN' },
-    { key: 'S3', name: 'Rate', state: sectors.s3 || 'GREEN' },
+    { name: 'Scope', state: sectors.scope || 'GREEN' },
+    { name: 'Fields', state: sectors.fields || 'GREEN' },
+    { name: 'Rate', state: sectors.rate || 'GREEN' },
   ];
 
   return (
     <Inline space="space.050" alignBlock="center">
       {list.map((s) => (
-        <Tooltip key={s.key} content={`${s.key} ${s.name}: ${s.state}`}>
+        <Tooltip key={s.name} content={describe(s)}>
           <span
-            aria-label={`${s.key} ${s.name}: ${s.state}`}
+            role="img"
+            aria-label={describe(s)}
             style={{
-              width: '28px',
+              width: '40px',
               height: '18px',
               borderRadius: '2px',
               border: `1px solid ${token('color.border')}`,
               backgroundColor: sectorBg(s.state),
-              color: token('color.text.inverse'),
+              color: token(s.state === 'YELLOW' ? 'color.text.warning.inverse' : 'color.text.inverse'),
               fontSize: '10px',
               fontWeight: 700,
               display: 'inline-flex',
@@ -36,7 +39,7 @@ export function SectorBars({ sectors = { s1: 'GREEN', s2: 'GREEN', s3: 'GREEN' }
               justifyContent: 'center',
             }}
           >
-            {s.key}
+            {s.name}
           </span>
         </Tooltip>
       ))}

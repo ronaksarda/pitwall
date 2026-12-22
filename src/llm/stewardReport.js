@@ -20,10 +20,10 @@ function buildDeterministicReport(rows, agentName) {
   const flagged = rows.filter((r) => r.verdict !== 'GREEN');
   const black = rows.filter((r) => r.verdict === 'BLACK');
   const decision = black.length > 0
-    ? `RED FLAG: ${black.length} BLACK-flag event(s) detected. Agent suspended and changes queued for revert.`
+    ? `SUSPENDED: ${black.length} change(s) by a suspended agent or over the rate limit.`
     : flagged.length > 0
-      ? `SAFETY CAR: ${flagged.length} flagged change(s) out of ${rows.length} total require review.`
-      : `GREEN: All ${rows.length} agent change(s) complied with policy.`;
+      ? `NEEDS REVIEW: ${flagged.length} flagged change(s) out of ${rows.length} total require review.`
+      : `OK: All ${rows.length} agent change(s) complied with policy.`;
 
   const incidentLines = (flagged.length > 0 ? flagged : rows.slice(0, 5))
     .slice(0, 15)

@@ -22,13 +22,13 @@ export function isMissingConsent(err) {
 }
 
 // Jira leaves out issues the caller cannot browse.
-async function bulkFetch(client, issueKeys) {
+async function bulkFetch(client, issueKeys, fields = ['summary']) {
   const issues = [];
   for (let i = 0; i < issueKeys.length; i += 100) {
     const res = await client.requestJira(route`/rest/api/3/issue/bulkfetch`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ issueIdsOrKeys: issueKeys.slice(i, i + 100), fields: ['summary'] }),
+      body: JSON.stringify({ issueIdsOrKeys: issueKeys.slice(i, i + 100), fields }),
     });
     if (!res.ok) throw new Error(`Jira bulkfetch failed (${res.status})`);
     issues.push(...((await parseJson(res))?.issues || []));
@@ -168,6 +168,11 @@ export const jiraClient = {
       },
       async () => (await keysAllowedForAccount(accountId, permission, [issueKey])).includes(issueKey)
     );
+  },
+
+  // As the user: issues they cannot browse are left out
+  async readIssues(issueKeys, fields) {
+    return bulkFetch(api.asUser(), issueKeys, fields);
   },
 
   async visibleIssueKeys(issueKeys, accountId = null) {

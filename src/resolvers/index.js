@@ -24,7 +24,9 @@ import {
 } from '../pitlane/governedUpdate.js';
 import { generateStewardReport } from '../llm/stewardReport.js';
 import { replayRule } from '../policy/replay.js';
-import { runDemoScene, hasDemo } from '../demo/seed.js';
+import { runDemoScene, demoProjects, demoStatus } from '../demo/seed.js';
+import { previewRewind, confirmRewind } from '../revert/rewind.js';
+import { AUTO } from '../policy/evaluate.js';
 import { latestReceipt } from '../revert/receipts.js';
 
 const Resolver = ResolverPkg?.default || ResolverPkg;
@@ -48,9 +50,9 @@ function buildSectors(events, agentKey, policies = []) {
     });
 
   return {
-    s1: hit(scopeIds) ? 'RED' : 'GREEN',
-    s2: hit(fieldIds) ? 'YELLOW' : 'GREEN',
-    s3: hit(rateIds) ? 'RED' : 'GREEN',
+    scope: hit(scopeIds) ? 'RED' : 'GREEN',
+    fields: hit(fieldIds) ? 'YELLOW' : 'GREEN',
+    rate: hit(rateIds) ? 'RED' : 'GREEN',
   };
 }
 
@@ -67,20 +69,22 @@ resolver.define('getTower', async ({ payload }) => {
     getPolicies(),
   ]);
 
-  const [visible, receipt, demo] = await Promise.all([filterVisible(events, eventKey), latestReceipt(), hasDemo()]);
+  const [visible, receipt, demo] = await Promise.all([filterVisible(events, eventKey), latestReceipt(), demoStatus()]);
 
   const rows = stats.map((s) => {
     const key = s.agent_key;
     const reg = registry[resolveAgentKey(registry, key)] || registry[s.actor_id] || {};
     const flag = pickFlag(flags, [...agentNames(registry, key), s.actor_id]) || { state: 'GREEN' };
     const latest = visible.find((e) => (e.agent_name || e.actor_id) === key);
+    const suspended = settings.blackFlagAll || flag.state === 'BLACK';
     return {
       agentKey: key,
       displayName: reg.displayName || key,
       teamColor: reg.teamColor || '#0052CC',
       simulated: Boolean(s.simulated),
-      flag: settings.blackFlagAll ? 'BLACK' : (flag.state || 'GREEN'),
+      flag: suspended ? 'BLACK' : Number(s.open_items) > 0 ? 'YELLOW' : 'GREEN',
       flagReason: flag.reason || null,
+      flagAuto: flag.state === 'BLACK' && flag.by === AUTO,
       changes: Number(s.total_changes || 0),
       violations: Number(s.violations || 0),
       lastTs: Number(s.last_ts || 0),
@@ -89,7 +93,7 @@ resolver.define('getTower', async ({ payload }) => {
     };
   });
 
-  return { rows, blackFlagAll: settings.blackFlagAll, receipt, hasDemo: demo };
+  return { rows, blackFlagAll: settings.blackFlagAll, receipt, ...demo };
 });
 
 resolver.define('getFeed', async ({ payload }) => {
@@ -268,8 +272,26 @@ resolver.define('deleteRegistry', async ({ payload }) => {
 
 resolver.define('runDemo', async ({ payload }) => {
   const isAdmin = await jiraClient.checkPermission('ADMINISTER');
-  if (!isAdmin) throw new Error('Only Jira Administrators can run the demo race.');
-  return runDemoScene(payload?.scene);
+  if (!isAdmin) throw new Error('Jira Administrator permission required to run the demo.');
+  return runDemoScene(payload?.scene, payload?.projectId);
+});
+
+resolver.define('demoProjects', async () => {
+  const isAdmin = await jiraClient.checkPermission('ADMINISTER');
+  if (!isAdmin) throw new Error('Jira Administrator permission required.');
+  return demoProjects();
+});
+
+resolver.define('previewRewind', async ({ payload, context }) => {
+  const isAdmin = await jiraClient.checkPermission('ADMINISTER');
+  if (!isAdmin) throw new Error('Jira Administrator permission required.');
+  return previewRewind({ agentKey: payload?.agentKey, sinceMinutes: payload?.sinceMinutes }, { accountId: context?.accountId });
+});
+
+resolver.define('confirmRewind', async ({ payload, context }) => {
+  const isAdmin = await jiraClient.checkPermission('ADMINISTER');
+  if (!isAdmin) throw new Error('Jira Administrator permission required.');
+  return confirmRewind({ previewId: payload?.previewId }, { accountId: context?.accountId });
 });
 
 resolver.define('getPermissions', async () => {

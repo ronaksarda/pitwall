@@ -9,11 +9,12 @@ export function reset() {
     kv: new Map(),
     db: new DatabaseSync(':memory:'),
     migrationError: null,
+    migrations: [], // names that ran, as Forge records them
     sqlError: null,
     issues: {},
     statuses: { 1: 'To Do', 3: 'In Progress', 9: 'Done' },
     priorities: { 1: 'Highest', 2: 'High', 3: 'Medium' },
-    projects: [{ id: '1', key: 'DEMO', issueTypes: [{ id: '7', subtask: true }, { id: '8', subtask: false, hierarchyLevel: 0 }] }],
+    projects: [{ id: '1', key: 'DEMO', name: 'Demo project', issueTypes: [{ id: '7', subtask: true }, { id: '8', subtask: false, hierarchyLevel: 0 }] }],
     createError: null, // status returned by bulk create
     deleteError: null, // status returned by issue delete
     afterWrite: null, // (issue) => void, what Jira automation changes on top of a write
@@ -63,7 +64,7 @@ async function requestJira(asUser, url, opts = {}) {
   }
   if (path === 'issue/bulkfetch') {
     const keys = body.issueIdsOrKeys.filter((k) => !asUser || !state.visible || state.visible.includes(k));
-    return reply(200, { issues: keys.map((key) => ({ id: String(idOf(key)), key })) });
+    return reply(200, { issues: keys.filter((key) => state.issues[key] || !body.fields.includes('status')).map((key) => ({ id: String(idOf(key)), key, fields: state.issues[key] })) });
   }
   if (path === 'project/search') return reply(200, { values: state.projects });
   if (path === 'issue/bulk') {
@@ -135,10 +136,16 @@ const prepare = (query) => {
   };
 };
 const migrationRunner = {
-  enqueue(_name, ddl) { this.ddl = ddl; return this; },
+  queue: new Map(),
+  enqueue(name, ddl) { if (!this.queue.has(name)) this.queue.set(name, ddl); return this; },
   async run() {
     if (state.migrationError) throw state.migrationError;
-    state.db.exec(this.ddl.replace(/,\s*INDEX \w+ \([^)]*\)/g, ''));
+    for (const [name, ddl] of this.queue) {
+      if (state.migrations.includes(name)) continue;
+      // SQLite has neither inline indexes nor ADD COLUMN IF NOT EXISTS
+      state.db.exec(ddl.replace(/,\s*INDEX \w+ \([^)]*\)/g, '').replace('ADD COLUMN IF NOT EXISTS', 'ADD COLUMN'));
+      state.migrations.push(name);
+    }
   },
 };
 

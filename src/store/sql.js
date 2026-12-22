@@ -23,14 +23,12 @@ const CREATE_AGENT_EVENTS = `CREATE TABLE IF NOT EXISTS agent_events (
   verdict VARCHAR(16) NOT NULL,
   policy_ids TEXT,
   reasons TEXT,
-  outcome VARCHAR(16) NOT NULL DEFAULT 'applied',
   reverted TINYINT DEFAULT 0,
   reverted_by VARCHAR(128),
   reverted_at BIGINT,
   INDEX idx_ts (ts),
   INDEX idx_actor_ts (actor_id, ts),
-  INDEX idx_issue_ts (issue_key, ts),
-  INDEX idx_changelog (changelog_id)
+  INDEX idx_issue_ts (issue_key, ts)
 )`;
 
 // outcome: applied | held | denied | blocked, or still in place after an auto-revert: kept (not safe or possible) | revert_failed (error)
@@ -40,7 +38,12 @@ let migrated = false;
 let migratePromise = null;
 
 export async function runMigrations() {
-  await migrationRunner.enqueue('v001_agent_events', CREATE_AGENT_EVENTS).run();
+  // Never edit a released statement: Forge skips names that already ran
+  await migrationRunner
+    .enqueue('v001_agent_events', CREATE_AGENT_EVENTS)
+    .enqueue('v002_outcome', "ALTER TABLE agent_events ADD COLUMN IF NOT EXISTS outcome VARCHAR(16) NOT NULL DEFAULT 'applied'")
+    .enqueue('v003_idx_changelog', 'CREATE INDEX IF NOT EXISTS idx_changelog ON agent_events (changelog_id)')
+    .run();
   migrated = true;
 }
 
@@ -125,7 +128,7 @@ export async function listEvents({
   lane = null,
   verdict = null,
   limit = 50,
-  offset = 0,
+  standing = false, // only agent changes that were applied and are not reverted
   maxLimit = 50,
 } = {}) {
   await ensureMigrated();
@@ -156,19 +159,11 @@ export async function listEvents({
     clauses.push('verdict = ?');
     params.push(verdict);
   }
+  if (standing) clauses.push("reverted = 0 AND actor_kind <> 'human' AND outcome NOT IN ('held','denied','blocked')");
 
-  const query = `SELECT * FROM agent_events WHERE ${clauses.join(' AND ')} ORDER BY ts DESC, id LIMIT ${clampedLimit} OFFSET ${Number(offset) || 0}`;
+  const query = `SELECT * FROM agent_events WHERE ${clauses.join(' AND ')} ORDER BY ts DESC, id LIMIT ${clampedLimit}`;
   const res = await sql.prepare(query).bindParams(...params).execute();
   return res?.rows || [];
-}
-
-export async function listAllEvents(filter) {
-  const byId = new Map(); // rows logged while paging shift the pages, so the same row can come back twice
-  for (let offset = 0; ; offset += 500) {
-    const page = await listEvents({ ...filter, limit: 500, maxLimit: 500, offset });
-    for (const row of page) byId.set(row.id, row);
-    if (page.length < 500) return [...byId.values()];
-  }
 }
 
 export async function getEventById(id) {
@@ -236,6 +231,7 @@ export async function towerStats(sinceMinutes = 1440) {
         MAX(actor_id) AS actor_id,
         COUNT(*) AS total_changes,
         SUM(CASE WHEN verdict IN ('YELLOW','RED','BLACK') THEN 1 ELSE 0 END) AS violations,
+        SUM(CASE WHEN outcome = 'held' OR (lane = 'trackwatch' AND reverted = 0 AND verdict <> 'GREEN' AND outcome NOT IN ('denied','blocked')) THEN 1 ELSE 0 END) AS open_items,
         MAX(ts) AS last_ts,
         MAX(CASE WHEN attribution_source = 'demo' THEN 1 ELSE 0 END) AS simulated
       FROM agent_events

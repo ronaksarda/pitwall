@@ -1,3 +1,6 @@
+// The actor behind every automatic suspension and undo
+export const AUTO = 'pitwall-auto';
+
 const VERDICT_RANK = { GREEN: 0, YELLOW: 1, RED: 2, BLACK: 3 };
 const ACTION_RANK = { ALLOW: 0, HOLD: 1, REVERT: 2, DENY: 3 };
 
@@ -46,24 +49,25 @@ export function evaluate(input, policies = [], stats = {}, flags = {}) {
       verdict: 'BLACK',
       action: lane === 'pitlane' ? 'DENY' : 'REVERT',
       policyIds: ['black-flag-all'],
-      reasons: ['Site-wide Red Flag is active: all agents suspended'],
+      reasons: ['Site-wide black flag is on: all agents are suspended'],
     };
   }
 
   const flag = flags?.[agentKey] || (actorId ? flags?.[actorId] : null);
-  if (flag?.state === 'BLACK') {
-    return {
-      verdict: 'BLACK',
-      action: lane === 'pitlane' ? 'DENY' : 'REVERT',
-      policyIds: ['black-flag'],
-      reasons: [`Agent ${agentKey || actorId} is black-flagged${flag.reason ? `: ${flag.reason}` : ''}`],
-    };
-  }
+  const suspended = flag?.state === 'BLACK' && {
+    verdict: 'BLACK',
+    action: lane === 'pitlane' ? 'DENY' : 'REVERT',
+    policyIds: ['black-flag'],
+    reasons: [`Agent ${agentKey || actorId} is suspended${flag.reason ? `: ${flag.reason}` : ''}`],
+  };
+  // Nobody chose an automatic suspension, so it only flags direct edits; a rule set to auto-undo still applies to them
+  const flagOnly = suspended && lane !== 'pitlane' && flag.by === AUTO;
+  if (suspended && !flagOnly) return suspended;
 
-  let verdict = 'GREEN';
-  let action = null;
-  const policyIds = [];
-  const reasons = [];
+  let verdict = flagOnly ? 'BLACK' : 'GREEN';
+  let action = flagOnly ? 'HOLD' : null;
+  const policyIds = flagOnly ? suspended.policyIds : [];
+  const reasons = flagOnly ? suspended.reasons : [];
 
   if (lane === 'pitlane' && !registered) {
     verdict = pickHigherVerdict(verdict, 'YELLOW');
@@ -115,12 +119,12 @@ export function evaluate(input, policies = [], stats = {}, flags = {}) {
       if (prior >= 2 * limit) {
         hit = true;
         ruleVerdict = 'BLACK';
-        ruleAction = lane === 'pitlane' ? 'DENY' : 'REVERT';
+        ruleAction = lane === 'pitlane' ? 'DENY' : 'HOLD';
         reason = `Rate limit exceeded (${prior + 1} > ${2 * limit} in ${minutes}m)`;
       } else if (prior >= limit) {
         hit = true;
         ruleVerdict = 'YELLOW';
-        ruleAction = rule.action || 'HOLD';
+        ruleAction = rule.action === 'REVERT' ? 'HOLD' : rule.action || 'HOLD'; // undoing here would be a bulk undo
         reason = `Rate limit warning (${prior + 1} > ${limit} in ${minutes}m)`;
       }
     }

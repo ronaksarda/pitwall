@@ -54,7 +54,7 @@ export function planRevert(row) {
     case 'description':
       return { kind: 'manual', why: 'Manual revert needed: restore the description from the issue history' };
     default:
-      return { kind: 'manual', why: `Unsupported field for auto-revert: ${field}` };
+      return { kind: 'manual', why: `Pit Wall cannot undo changes to: ${field}` };
   }
 }
 
@@ -79,6 +79,26 @@ export function extractLiveFieldValue(fieldId, fields = {}) {
     default:
       return val ?? null;
   }
+}
+
+// One side ('from' or 'to') of a logged change, comparable with extractLiveFieldValue: labels and summary as text, the rest by id
+export function valueOf(row, side) {
+  const [val, str] = [row[`${side}_val`], row[`${side}_str`]];
+  return ['labels', 'summary'].includes(row.field_id) ? str ?? val : val ?? str;
+}
+
+// False when the field was changed after this edit
+export function stillHolds(row, liveVal) {
+  return String(liveVal ?? '') === String(valueOf(row, 'to') ?? '');
+}
+
+export function pickTransition(plan, transitions) {
+  const matches = (transitions || []).filter(
+    (t) =>
+      (plan.toStatusId && String(t.to?.id) === plan.toStatusId) ||
+      (plan.toStatusName && String(t.to?.name || '').toLowerCase() === plan.toStatusName.toLowerCase())
+  );
+  return matches.find((t) => !t.fields || Object.keys(t.fields).length === 0) || matches[0];
 }
 
 /**
@@ -106,23 +126,15 @@ export async function executeRevert(eventId, byAccountId, deps) {
     return { status: 'manual', message: plan.why };
   }
 
-  // Stale check against live Jira issue: labels and summary compare as text, the rest by id
+  // Stale check against live Jira issue
   const issue = await jira.getIssue(row.issue_key);
-  const liveVal = extractLiveFieldValue(row.field_id, issue?.fields);
-  const expectedVal = ['labels', 'summary'].includes(row.field_id) ? row.to_str ?? row.to_val : row.to_val ?? row.to_str;
-  if (String(liveVal ?? '') !== String(expectedVal ?? '')) {
+  if (!stillHolds(row, extractLiveFieldValue(row.field_id, issue?.fields))) {
     return { status: 'manual', message: `Manual revert needed: ${row.field_id} changed since agent edit`, reason: 'changed since' };
   }
 
   let chosenTransition = null;
   if (plan.kind === 'transition') {
-    const transitions = await jira.getTransitions(row.issue_key);
-    const matches = (transitions || []).filter(
-      (t) =>
-        (plan.toStatusId && String(t.to?.id) === plan.toStatusId) ||
-        (plan.toStatusName && String(t.to?.name || '').toLowerCase() === plan.toStatusName.toLowerCase())
-    );
-    chosenTransition = matches.find((t) => !t.fields || Object.keys(t.fields).length === 0) || matches[0];
+    chosenTransition = pickTransition(plan, await jira.getTransitions(row.issue_key));
     if (!chosenTransition) {
       return { status: 'manual', message: `Manual revert needed: no transition to ${plan.toStatusName || plan.toStatusId}` };
     }
