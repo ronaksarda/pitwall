@@ -11,6 +11,11 @@ export function planRevert(row) {
     return { kind: 'irreversible' };
   }
 
+  // Jira can log one change of a multi-value field as one item per value. No single item knows the whole field.
+  if (/:\d+$/.test(row.changelog_id || '')) {
+    return { kind: 'manual', why: `Jira logged this ${row.field_id} change in several parts, so the old value is not certain` };
+  }
+
   const field = row.field_id;
   const priorText = row.from_str ?? row.from_val;
   // Jira writes "was empty" as null on both sides; a name without its id is a value we cannot restore.
@@ -113,8 +118,8 @@ export async function executeRevert(eventId, byAccountId, deps) {
     return { status: 'NOT_APPLIED', message: `Nothing to revert: this change was ${row.outcome} and never applied` };
   }
 
-  const guardKey = row.changelog_id ? `revert:${row.changelog_id}` : `revert:ev:${row.id}`;
-  if (await kv.get(guardKey)) {
+  const guardKey = `revert:ev:${row.id}`;
+  if (row.reverted || (await kv.get(guardKey))) {
     return { status: 'ALREADY_REVERTED', eventId: row.id };
   }
 

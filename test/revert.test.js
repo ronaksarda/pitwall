@@ -96,7 +96,7 @@ describe('revert.extractLiveFieldValue', () => {
 
 describe('revert.executeRevert', () => {
   it('returns ALREADY_REVERTED when loop guard key exists', async () => {
-    const store = new Map([['revert:cl-1', true]]);
+    const store = new Map([['revert:ev:ev-1', true]]);
     let jiraCalled = false;
     const res = await executeRevert('ev-1', 'admin-1', {
       kv: { get: async (k) => store.get(k), set: async (k, v) => store.set(k, v) },
@@ -128,7 +128,7 @@ describe('revert.executeRevert', () => {
     });
     assert.equal(res.status, 'manual');
     assert.equal(putCalled, false);
-    assert.equal(store.has('revert:cl-2'), false);
+    assert.equal(store.has('revert:ev:ev-1'), false);
   });
 
   it('writes loop guard before PUT, sends pitwall-revert trace, marks reverted, publishes', async () => {
@@ -178,6 +178,6 @@ describe('revert.executeRevert', () => {
         }),
       /429/
     );
-    assert.equal(store.has('revert:cl-4'), false);
+    assert.equal(store.has('revert:ev:ev-1'), false);
   });
 });

@@ -67,15 +67,20 @@ export async function processIssueEvent(event, { lane = 'trackwatch', bypassTrac
   const byWindow = isHuman ? {} : await countByWindow(policies, names, ts, { restoredAt: flag?.since, lane: 'trackwatch' });
 
   // shortcut: two copies delivered at the same instant can both pass, add a unique key if that is ever seen
-  const changelogIdOf = (fieldId) => (event?.changelog?.id ? `${event.changelog.id}:${fieldId}` : null);
-  const logged = await loggedChangelogIds(items.map((it) => changelogIdOf(it.fieldId || it.field || 'issue')).filter(Boolean));
+  // A field with several items gets a number per item: each is logged, and planRevert knows it is only a part
+  const fieldIds = items.map((it) => it.fieldId || it.field || 'issue');
+  const changelogIds = fieldIds.map((f, i) => {
+    if (!event?.changelog?.id) return null;
+    return `${event.changelog.id}:${f}${fieldIds.filter((x) => x === f).length > 1 ? `:${i}` : ''}`;
+  });
+  const logged = await loggedChangelogIds(changelogIds.filter(Boolean));
   const createdIds = [];
   let rateLimitReason = null;
 
   for (let i = 0; i < items.length; i += 1) {
     const item = items[i];
-    const fieldId = item.fieldId || item.field || 'issue';
-    if (logged.has(changelogIdOf(fieldId))) continue;
+    const fieldId = fieldIds[i];
+    if (logged.has(changelogIds[i])) continue;
     // A missing key would return the inherited Object.prototype.toString function
     const toStr = Object.hasOwn(item, 'toString') ? item.toString : null;
     const toStatus = fieldId === 'status' ? toStr : null;
@@ -112,7 +117,7 @@ export async function processIssueEvent(event, { lane = 'trackwatch', bypassTrac
       project_key: projectKey,
       event_type: eventType,
       field_id: fieldId,
-      changelog_id: changelogIdOf(fieldId),
+      changelog_id: changelogIds[i],
       from_val: item.from ?? null,
       to_val: item.to ?? null,
       from_str: item.fromString ?? null,

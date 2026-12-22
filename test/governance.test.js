@@ -956,3 +956,32 @@ describe('SQL migrations', () => {
     assert.deepEqual([row.id, row.outcome, state.migrations, indexed()], ['old', 'applied', names, 1]);
   });
 });
+
+describe('one changelog with several items for one field', () => {
+  const versions = (...items) => ({ changelog: { id: '77', items: items.map(([from, to]) => ({ fieldId: 'fixVersions', from, to, fromString: from && `v${from}`, toString: to && `v${to}` })) } });
+
+  it('logs and guards every item, and undoes none of them', async () => {
+    state.issues['PW-1'].fixVersions = [{ id: '2' }];
+    const event = versions([null, '2'], ['1', null]); // A replaced by B, as one item per version
+    const ids = await agentEdit(event);
+    assert.equal(ids.length, 2);
+    assert.equal((await agentEdit(event)).length, 0); // still one log entry per item when delivered twice
+    for (const id of ids) assert.match((await revert(id)).message, /several parts/);
+    const seen = await preview('AutoBot');
+    assert.deepEqual(seen.counts, { ...NOTHING, cannot: 2 });
+    assert.match(seen.kept[0].detail, /several parts/);
+    assert.deepEqual([state.issues['PW-1'].fixVersions, state.writes], [[{ id: '2' }], []]);
+  });
+
+  it('a single item is undone, once', async () => {
+    state.issues['PW-1'].fixVersions = [{ id: '2' }];
+    const [id] = await agentEdit(versions(['1', '2']));
+    assert.equal((await revert(id)).status, 'REVERTED');
+    assert.deepEqual(state.issues['PW-1'].fixVersions, [{ id: '1' }]);
+    state.issues['PW-1'].fixVersions = [{ id: '2' }];
+    assert.equal((await revert(id)).status, 'ALREADY_REVERTED');
+    state.kv.clear(); // a lost guard still leaves the log's own record
+    assert.equal((await revert(id)).status, 'ALREADY_REVERTED');
+    assert.equal(state.writes.length, 1);
+  });
+});
