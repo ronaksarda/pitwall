@@ -8,7 +8,7 @@ Approval gates only stop agents that use them. Pit Wall also records direct edit
 
 **Stopping an agent.** Neither state undoes what the agent did before.
 - *Over limit (automatic):* set when an agent's direct edits go over twice the rate limit. Its Pit Lane requests are denied. Its direct edits still land and are flagged, and only a rule set to auto-undo can undo one. An admin can press **Enforce** to suspend it.
-- *Suspended (black flag, by an admin):* Pit Lane requests are denied, and each new direct edit is undone where possible.
+- *Suspended (black flag, by an admin):* Pit Lane requests are denied, and each new direct edit is undone where possible. If an agent keeps making the same change, Pit Wall stops after undoing that field three times in ten minutes and leaves it for review.
 - Where the workflow validator is installed, it also stops registered agents in either state from making that transition.
 
 **Rewind.** A Jira admin picks an agent and the last 15 minutes, hour or 24 hours. The preview changes nothing in Jira. It lists, per work item and field, what will be undone, what is kept because it changed since, and what cannot be undone and why. Each work item shows its title, status, assignee, release and blocking links, as far as you may see them. Work items that are Done, in a released or dated release, or blocking others come first. Untick any you want to leave out. A field the agent edited several times goes back to the value before the first of those edits. Confirming undoes only the edits in the preview, and checks each field again just before writing. A receipt says how many work items were involved, when the edits were made, how many were undone, kept or left out and why, and how long the undo took. Pit Lane changes stay, because they passed the rules or a person approved them.
@@ -46,7 +46,7 @@ If your rate limit rule is changed or off, the demo says that `release-bot` was 
 - **Blocking links are read from Jira's "Blocks" link type.** It is recognised by its name, or by its two descriptions ("blocks" and "is blocked by"). If both were changed or translated, blocking links are not shown.
 - **Rewind works on 300 direct edits at a time.** Use **Show older edits** for the rest. An older edit waits until the newer ones on the same field are undone. Work items you cannot browse are counted, not touched. It only knows edits Pit Wall has logged.
 - **An automatic undo gives up on a loop.** If an agent, such as an automation rule, makes the same field change again each time, Pit Wall undoes that field on that work item 3 times in 10 minutes. After that it leaves the change in **Needs review** and says why.
-- **Black-flag all** covers every app account, including Jira Automation and sync apps: each new direct edit is undone where possible. Earlier edits stay.
+- **Black-flag all** covers every app account, including Jira Automation and sync apps: each new direct edit is undone where possible. The same three-undo limit applies. Earlier edits stay.
 - The workflow validator allows the transition if Pit Wall itself fails, so it cannot freeze your workflow.
 - People see changes only on issues they can browse. Rows about deleted issues are shown to Jira admins only.
 
