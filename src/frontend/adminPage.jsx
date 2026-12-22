@@ -15,7 +15,7 @@ import ForgeReconciler, {
   Label,
   xcss,
 } from '@forge/react';
-import { invoke } from '@forge/bridge';
+import { invoke, showFlag } from '@forge/bridge';
 import { errorText } from './errors';
 
 const FLAG_ONLY = { label: 'Flag it only', value: 'HOLD' };
@@ -71,6 +71,11 @@ const AdminPage = () => {
   useEffect(() => {
     load();
   }, []);
+
+  // A flag stays in view wherever the page is scrolled. A replay result is long, so it waits to be closed
+  useEffect(() => {
+    if (msg) showFlag({ id: 'pitwall-message', type: msg.type, title: msg.title || (msg.type === 'error' ? 'Not done' : 'Done'), description: msg.text, isAutoDismiss: msg.type === 'success' && !msg.title });
+  }, [msg]);
 
   const toggleUndo = async (p) => {
     const action = p.action === 'REVERT' ? 'HOLD' : 'REVERT';
@@ -129,6 +134,7 @@ const AdminPage = () => {
       const examples = r.samples.map((x) => `${x.issueKey} ${x.field} by ${x.agent} (${x.effect})`).join('; ');
       setMsg({
         type: 'success',
+        title: 'Replay result',
         text: `Replay of "${rule.name || rule.id || 'new rule'}" over the latest ${r.checked} logged agent changes (7 days, 500 at most). Direct edits: it would have flagged ${r.flagged}. ${rule.type === 'rate_limit' ? `It would have put ${r.overLimit} agent(s) over the limit; a rate limit never undoes edits.` : `With auto-undo on, up to ${r.undoable} of those would also have been undone; an edit that was changed again is left alone.`} Pit Lane: ${r.held} held, ${r.denied} denied. ${examples ? `Examples: ${examples}. ` : ''}Nothing was changed.`,
       });
     } catch (err) {
@@ -268,12 +274,6 @@ const AdminPage = () => {
 
   return (
     <Stack space="space.300">
-      {msg && (
-        <SectionMessage appearance={msg.type === 'error' ? 'error' : msg.type === 'warning' ? 'warning' : 'confirmation'}>
-          <Text>{msg.text}</Text>
-        </SectionMessage>
-      )}
-
       <Stack space="space.150">
         <Heading as="h2">Site Controls & Attribution</Heading>
         {settings.blackFlagAll && (
