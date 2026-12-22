@@ -451,7 +451,11 @@ describe('17: steward report', () => {
     reply('plain');
     state.models = [{ model: 'old', class: 'sonnet', status: 'deprecated' }, { model: 'new', class: 'sonnet', status: 'active' }];
     const { chat } = state;
-    state.chat = async (req) => { assert.equal(req.model, 'new'); return chat(); };
+    state.chat = async (req) => {
+      assert.equal(req.model, 'new');
+      assert.deepEqual(JSON.parse(req.messages[1].content).totals, { edits: 1, flagged: 0, undone: 0 });
+      return chat();
+    };
     assert.equal((await generateStewardReport()).report, 'plain');
     reply([{ type: 'text', text: 'a' }, { type: 'text', text: 'b' }]);
     assert.equal((await generateStewardReport()).report, 'ab');

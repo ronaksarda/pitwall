@@ -237,7 +237,7 @@ modules:
       name: Explain incident
       function: aExplainIncident
       actionVerb: GET
-      description: Generates a Steward's Decision report (markdown) summarizing up to
+      description: Generates a Steward's Decision report summarizing up to
         50 recent agent events with issue keys, times, and recommended action.
         Read-only.
       inputs:
