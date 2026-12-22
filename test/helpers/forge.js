@@ -38,6 +38,9 @@ export function reset() {
     chat: async () => ({ choices: [] }),
     models: [],
     logs: [],
+    reported: null, // accounts sent in the last personal data report
+    accountUpdates: [], // what Atlassian answers to it
+    reportError: null,
   });
 }
 reset();
@@ -173,6 +176,7 @@ globalThis.__forge = {
       asApp: () => ({ requestJira: (url, o) => requestJira(false, url, o) }),
       asUser: () => ({ requestJira: (url, o) => requestJira(true, url, o) }),
     },
+    privacy: { reportPersonalData: async (accounts) => { state.reported = accounts; if (state.reportError) throw state.reportError; return state.accountUpdates; } },
     route: (s, ...v) => String.raw({ raw: s }, ...v.map(encodeURIComponent)),
   },
   '@forge/kvs': {

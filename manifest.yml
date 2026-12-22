@@ -12,6 +12,10 @@ app:
       - governance
 
 modules:
+  scheduledTrigger:
+    - key: pitwall-personal-data-report
+      function: reportPersonalData
+      interval: week
   trigger:
     - key: pitwall-issue-events
       function: onIssueEvent
@@ -291,6 +295,8 @@ modules:
       timeoutSeconds: 900
     - key: resolver
       handler: index.resolver
+    - key: reportPersonalData
+      handler: index.reportPersonalData
     - key: agentGate
       handler: index.agentGate
     - key: aQueryActivity

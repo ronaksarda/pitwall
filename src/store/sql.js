@@ -298,3 +298,41 @@ export async function deleteDemoEvents() {
     .prepare("DELETE FROM agent_events WHERE attribution_source = 'demo' OR changelog_id LIKE 'demo-%' OR id LIKE 'demo-%'")
     .execute();
 }
+
+const PERSON_COLUMNS = ['actor_id', 'on_behalf_of', 'reverted_by'];
+const PERSON_VALUES = [['from_val', 'from_str'], ['to_val', 'to_str']];
+
+// Every account the log mentions, with the time of its oldest row
+export async function accountTimes() {
+  await ensureMigrated();
+  const parts = [
+    ...PERSON_COLUMNS.map((c) => `SELECT ${c} AS id, MIN(ts) AS ts FROM agent_events GROUP BY ${c}`),
+    ...PERSON_VALUES.map(([c]) => `SELECT ${c} AS id, MIN(ts) AS ts FROM agent_events WHERE field_id = 'assignee' GROUP BY ${c}`),
+  ];
+  const times = new Map();
+  for (const part of parts) {
+    for (const { id, ts } of (await sql.prepare(part).execute())?.rows || []) {
+      if (id) times.set(id, Math.min(times.get(id) ?? Infinity, Number(ts)));
+    }
+  }
+  return times;
+}
+
+export async function renameAccount(id, name) {
+  await ensureMigrated();
+  await sql.prepare("UPDATE agent_events SET agent_name = ? WHERE actor_id = ? AND actor_kind = 'human'").bindParams(name, id).execute();
+  for (const [val, str] of PERSON_VALUES) {
+    await sql.prepare(`UPDATE agent_events SET ${str} = ? WHERE field_id = 'assignee' AND ${val} = ?`).bindParams(name, id).execute();
+  }
+}
+
+export async function forgetAccount(id, placeholder) {
+  await ensureMigrated();
+  await sql.prepare('UPDATE agent_events SET agent_name = ? WHERE actor_id = ?').bindParams(placeholder, id).execute();
+  for (const [val, str] of PERSON_VALUES) {
+    await sql.prepare(`UPDATE agent_events SET ${val} = ?, ${str} = ? WHERE field_id = 'assignee' AND ${val} = ?`).bindParams(placeholder, placeholder, id).execute();
+  }
+  for (const column of PERSON_COLUMNS) {
+    await sql.prepare(`UPDATE agent_events SET ${column} = ? WHERE ${column} = ?`).bindParams(placeholder, id).execute();
+  }
+}
