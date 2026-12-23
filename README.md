@@ -37,7 +37,7 @@ Rules are in **Jira settings > Apps > Stewards' Room**.
 ## How it works
 
 ```mermaid
-flowchart LR
+flowchart TD
     A[Agent that asks first] --> B{Your rules}
     B -->|allowed| J[(Jira)]
     B -->|needs a person| R[Review Queue]
